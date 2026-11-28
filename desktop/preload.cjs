@@ -1,0 +1,83 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+if (location.origin === 'https://libretv.localhost') {
+  contextBridge.exposeInMainWorld('libreTVDesktop', Object.freeze({
+    platform: 'macos-arm64',
+    hongguoOpen: bounds => ipcRenderer.invoke('libretv:hongguo-open', bounds),
+    hongguoBounds: bounds => ipcRenderer.invoke('libretv:hongguo-bounds', bounds),
+    hongguoBridge: (action, input) => ipcRenderer.invoke('libretv:hongguo-bridge', action, input),
+    shortDramaLogin: input => ipcRenderer.invoke('libretv:short-drama-login', input),
+    shortDramaLoginPrompt: dismissed => ipcRenderer.invoke('libretv:short-drama-login-prompt', dismissed),
+    onShortDramaLoginRequired: callback => {
+      const handler = (_event, reason) => callback(reason);
+      ipcRenderer.on('libretv:short-drama-login-required', handler);
+      return () => ipcRenderer.removeListener('libretv:short-drama-login-required', handler);
+    },
+    shortDramaHistory: () => ipcRenderer.invoke('libretv:short-drama-history'),
+    shortDramaCache: kind => ipcRenderer.invoke('libretv:short-drama-cache', kind),
+    shortDramaDownloads: (action, taskId) => ipcRenderer.invoke('libretv:short-drama-downloads', action, taskId),
+    shortDramaDownloadPrefs: input => ipcRenderer.invoke('libretv:short-drama-download-prefs', input),
+    onHongguoEvent: callback => {
+      const handler = (_event, state) => callback(state);
+      ipcRenderer.on('libretv:hongguo-event', handler);
+      return () => ipcRenderer.removeListener('libretv:hongguo-event', handler);
+    },
+    hghubHidden: () => ipcRenderer.invoke('libretv:hghub-hidden'),
+    hghubSetHidden: (hidden, password) => ipcRenderer.invoke('libretv:hghub-set-hidden', hidden, password),
+    hghubOpen: userEntry => ipcRenderer.invoke('libretv:hghub-open', userEntry),
+    onHghubVisibility: (callback) => {
+      const handler = (_event, hidden) => callback(hidden);
+      ipcRenderer.on('libretv:hghub-visibility', handler);
+      return () => ipcRenderer.removeListener('libretv:hghub-visibility', handler);
+    },
+    httpCacheStatus: () => ipcRenderer.invoke('libretv:http-cache-status'),
+    httpCacheClear: days => ipcRenderer.invoke('libretv:http-cache-clear', days),
+    legacySources: (keys) => ipcRenderer.invoke('libretv:legacy-sources', keys),
+    bookLoginOpen: (source) => ipcRenderer.invoke('libretv:book-login-open', source),
+    bookLoginStatus: (source) => ipcRenderer.invoke('libretv:book-login-status', source),
+    bookLoginClear: (source) => ipcRenderer.invoke('libretv:book-login-clear', source),
+    bookLoginCancel: (id) => ipcRenderer.invoke('libretv:book-login-cancel', id),
+    profileStatus: () => ipcRenderer.invoke('libretv:profile-status'),
+    profileChoose: () => ipcRenderer.invoke('libretv:profile-choose'),
+    profileMove: (token) => ipcRenderer.invoke('libretv:profile-move', token),
+    followNotify: (updates) => ipcRenderer.invoke('libretv:follow-notify', updates),
+    shortDramaFollows: (force, seenId) => ipcRenderer.invoke('libretv:short-drama-follows', force, seenId),
+    onShortDramaFollowChange: (callback) => {
+      const handler = (_event, reset) => callback(reset === true);
+      ipcRenderer.on('libretv:short-drama-follow-change', handler);
+      return () => ipcRenderer.removeListener('libretv:short-drama-follow-change', handler);
+    },
+    onShortDramaReserved: (callback) => {
+      const handler = (_event, title) => callback(title);
+      ipcRenderer.on('libretv:short-drama-reserved', handler);
+      return () => ipcRenderer.removeListener('libretv:short-drama-reserved', handler);
+    },
+    followReady: () => ipcRenderer.invoke('libretv:follow-ready'),
+    onFollowOpen: (callback) => { const handler = (_event, id) => callback(id); ipcRenderer.on('libretv:follow-open', handler); return () => ipcRenderer.removeListener('libretv:follow-open', handler); },
+    onFollowWake: (callback) => { const handler = () => callback(); ipcRenderer.on('libretv:follow-wake', handler); return () => ipcRenderer.removeListener('libretv:follow-wake', handler); },
+    updateStatus: () => ipcRenderer.invoke('libretv:update-status'),
+    updateCheck: () => ipcRenderer.invoke('libretv:update-check'),
+    updateInstall: () => ipcRenderer.invoke('libretv:update-install'),
+    updateCancel: () => ipcRenderer.invoke('libretv:update-cancel'),
+    updateDismiss: () => ipcRenderer.invoke('libretv:update-dismiss'),
+    updatePrepared: (result) => ipcRenderer.invoke('libretv:update-prepared', result),
+    updateRendererReady: (options) => ipcRenderer.invoke('libretv:update-renderer-ready', options),
+    onUpdateStatus: (callback) => { const handler = (_event, value) => callback(value); ipcRenderer.on('libretv:update-state', handler); return () => ipcRenderer.removeListener('libretv:update-state', handler); },
+    onUpdateOpen: (callback) => { const handler = () => callback(); ipcRenderer.on('libretv:update-open', handler); return () => ipcRenderer.removeListener('libretv:update-open', handler); },
+    onUpdatePrepare: (callback) => { const handler = (_event, nonce) => { void callback(nonce); }; ipcRenderer.on('libretv:update-prepare', handler); return () => ipcRenderer.removeListener('libretv:update-prepare', handler); },
+    serverStatus: () => ipcRenderer.invoke('libretv:server-status'),
+    serverStart: (options) => ipcRenderer.invoke('libretv:server-start', options),
+    serverSave: (options) => ipcRenderer.invoke('libretv:server-save', options),
+    serverStop: () => ipcRenderer.invoke('libretv:server-stop'),
+    librarySaveOpen: filename => ipcRenderer.invoke('libretv:library-save-open', filename),
+    librarySaveWrite: (id, data) => ipcRenderer.invoke('libretv:library-save-write', id, data),
+    librarySaveClose: id => ipcRenderer.invoke('libretv:library-save-close', id),
+    librarySaveAbort: id => ipcRenderer.invoke('libretv:library-save-abort', id),
+    librarySaveReveal: id => ipcRenderer.invoke('libretv:library-save-reveal', id),
+    librarySaveForget: id => ipcRenderer.invoke('libretv:library-save-forget', id),
+    saveOpen: (filename) => ipcRenderer.invoke('libretv:save-open', filename),
+    saveWrite: (id, data) => ipcRenderer.invoke('libretv:save-write', id, data),
+    saveClose: (id) => ipcRenderer.invoke('libretv:save-close', id),
+    saveAbort: (id) => ipcRenderer.invoke('libretv:save-abort', id),
+  }));
+}

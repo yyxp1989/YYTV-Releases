@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "source": "https://github.com/sml2h3/ddddocr",
+  "commit": "c40f56f95412e10bcb9bd0bd24411e92f896d238",
+  "license": "MIT",
+  "assets": [
+    {
+      "name": "common_old.onnx",
+      "bytes": 13606051,
+      "sha256": "b8f2ad9cbc1f2e3922a6cb9459e30824e7e2467f3fb4fd61420640e34ea0bf68",
+      "url": "https://raw.githubusercontent.com/sml2h3/ddddocr/c40f56f95412e10bcb9bd0bd24411e92f896d238/ddddocr/common_old.onnx"
+    },
+    {
+      "name": "common.onnx",
+      "bytes": 54088400,
+      "sha256": "33b5cd351ee94e73a6bf8fa18c415ed8b819b3ffd342e267c30d8ad8334e34e8",
+      "url": "https://raw.githubusercontent.com/sml2h3/ddddocr/c40f56f95412e10bcb9bd0bd24411e92f896d238/ddddocr/common.onnx"
+    },
+    {
+      "name": "charset-old.json",
+      "bytes": 57249,
+      "sha256": "342d871c34fd467420cd39b58a4624b505da53114e77a69b43b48b8a3ee1b24d",
+      "local": "desktop/ocr/charset-old.json"
+    },
+    {
+      "name": "charset-beta.json",
+      "bytes": 57250,
+      "sha256": "11b671485343fdae79ae8cf90889dc5a6e9bc1a8c4baa69a2f2ae0dd61fea6f9",
+      "local": "desktop/ocr/charset-beta.json"
+    }
+  ]
+}
