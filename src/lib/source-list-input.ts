@@ -1,0 +1,38 @@
+import { describeParseStats, parseSubscriptionJson, parseSubscriptionPayload, withSkipped } from './tvbox-parser';
+import { checkLiveUrlAllowed, isValidProxyUrl } from './ssrf';
+import { SOURCE_IMPORT_MAX_BYTES } from './source-import';
+import type { SourceListPayload } from './types';
+
+/** Bound both local uploads and remote subscription bodies, even without Content-Length. */
+export async function readSourceListText(input: { body: ReadableStream<Uint8Array> | null; headers: Headers }): Promise<string> {
+  const declared = Number(input.headers.get('content-length'));
+  if (declared > SOURCE_IMPORT_MAX_BYTES) throw new Error('源 JSON 文件不能超过 2 MB');
+  if (!input.body) throw new Error('源 JSON 内容为空');
+  const reader = input.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
+  let bytes = 0, text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      bytes += value.byteLength;
+      if (bytes > SOURCE_IMPORT_MAX_BYTES) throw new Error('源 JSON 文件不能超过 2 MB');
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally { await reader.cancel().catch(() => {}); }
+}
+export async function parseSourceListText(text: string): Promise<SourceListPayload> {
+  if (new TextEncoder().encode(text).byteLength > SOURCE_IMPORT_MAX_BYTES) throw new Error('源 JSON 文件不能超过 2 MB');
+  const parsed = parseSubscriptionPayload(parseSubscriptionJson(text));
+  const sources = parsed.sources.filter(source => isValidProxyUrl(source.url));
+  const checked = await Promise.all(parsed.liveSources.map(async source => {
+    if (!(await checkLiveUrlAllowed(source.url)).ok) return null;
+    return source.epg && !(await checkLiveUrlAllowed(source.epg)).ok ? { ...source, epg: undefined } : source;
+  }));
+  const liveSources = checked.filter((source): source is NonNullable<typeof source> => source !== null);
+  const stats = withSkipped(parsed.stats, 'invalidUrl', parsed.sources.length - sources.length + parsed.liveSources.length - liveSources.length);
+  if (!sources.length && !liveSources.length) {
+    const detail = describeParseStats(stats);
+    throw new Error(detail ? `未找到可导入的源：${detail}` : '源列表为空');
+  }
+  return { name: parsed.name, sources, liveSources, stats };
+}
