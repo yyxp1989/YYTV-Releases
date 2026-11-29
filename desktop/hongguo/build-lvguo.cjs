@@ -1,0 +1,157 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+
+const revision = '99061b87e2bb9a81f991bf9eab6bbfef93ea1c88';
+const sha256 = '9e167a22adbb38e3f49c3e6187ab11cd32012d22b2169686c67403e57ab9806a';
+const url = `https://codeload.github.com/Amor5207/lvguo-core/tar.gz/${revision}`;
+const root = path.resolve(__dirname, '../..');
+const work = path.join(root, '.desktop/lvguo-core-build');
+const output = path.join(root, '.desktop/lvguo-core');
+const helper = path.join(__dirname, 'lvguo-helper.rs');
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+async function patch(directory, file, edits) {
+  const target = path.join(directory, 'core/src', file);
+  let text = await fs.readFile(target, 'utf8');
+  for (const [before, after] of edits) {
+    if (text.split(before).length !== 2) throw new Error(`绿果适配点已变化：${file}`);
+    text = text.replace(before, after);
+  }
+  await fs.writeFile(target, text);
+}
+
+async function buildLvguo() {
+  const source = await fs.readFile(helper);
+  const stamp = digest(Buffer.concat([source, await fs.readFile(__filename)]));
+  const binary = path.join(output, 'yytv-lvguo');
+  if (await fs.readFile(path.join(output, 'build-id'), 'utf8').catch(() => '') === stamp
+      && (await fs.stat(binary).catch(() => null))?.isFile()) return;
+
+  await fs.mkdir(work, { recursive: true });
+  const archive = path.join(work, 'v3.0.3.tar.gz');
+  if (!await fs.stat(archive).catch(() => null)) {
+    const partial = `${archive}.${process.pid}.tmp`;
+    try {
+      execFileSync('/usr/bin/curl', ['-fLsS', '--retry', '2', '--max-time', '90', '-o', partial, url], { stdio: 'inherit' });
+      if (digest(await fs.readFile(partial)) !== sha256) throw new Error('绿果源代码校验失败');
+      await fs.rename(partial, archive);
+    } finally { await fs.rm(partial, { force: true }); }
+  }
+  if (digest(await fs.readFile(archive)) !== sha256) throw new Error('绿果源代码校验失败');
+  const staging = await fs.mkdtemp(path.join(work, 'build-'));
+  try {
+    execFileSync('/usr/bin/tar', ['-xzf', archive, '-C', staging]);
+    const directory = path.join(staging, `lvguo-core-${revision}`);
+    await patch(directory, 'runtime.rs', [
+      ['cfg.host_kind != "web",', 'cfg.host_kind != "web" && cfg.host_kind != "yytv",'],
+      ['    // 提前预热设备身份、推荐首页；已登录用户顺便对齐脏进度，消除首屏冷启动卡顿\n    {',
+        '    // YYTV owns prefetch and uses the Core only for interactive requests.\n    if cfg.host_kind != "yytv" {'],
+      ['            "login.qr.poll" => self.act_qr_poll(&params).await,', `            "login.qr.poll" => self.act_qr_poll(&params).await,
+            "login.qr.cancel" => {
+                self.qr_sessions.lock().await.remove(&pstr(&params, "token"));
+                Ok(json!({"ok": true}))
+            }`],
+      ['        self.account.set_reservation(&series_id, add).await?;', `        let kind = params["itemType"].as_i64().unwrap_or(1);
+        self.account.set_reservation(&series_id, add, kind).await?;`],
+    ]);
+    await patch(directory, 'upstream/account.rs', [
+      ['    async fn upload_progress_rows(&self,', '    pub async fn upload_progress_rows(&self,'],
+      ['pub struct Reservation {\n    pub series_id: String,', `pub struct Reservation {
+    pub series_id: String,
+    pub item_id: String,
+    pub actual_series_id: String,`],
+      ['                out.push(Reservation {\n                    series_id: id,', `                out.push(Reservation {
+                    series_id: id,
+                    item_id: jstr(&row["item_id"]),
+                    actual_series_id: jstr(&sd["series_id"]),`],
+      ['pub async fn set_reservation(&self, series_id: &str, add: bool)',
+        'pub async fn set_reservation(&self, series_id: &str, add: bool, kind: i64)'],
+      ['            "item_id": series_id, "item_type": 1, "op_type": op, "item_id_str": series_id',
+        `            "item_id": if kind == 3 {
+                serde_json::Value::from(series_id.parse::<i64>().map_err(|_| "预约编号无效")?)
+            } else { serde_json::Value::from(series_id) },
+            "item_type": if kind == 3 { 3 } else { 1 }, "op_type": op, "item_id_str": series_id`],
+    ]);
+    await patch(directory, 'http_server.rs', [
+      ['async fn stream_local_file(\n    stream: &mut TcpStream,',
+        'pub(crate) async fn stream_local_file<W: tokio::io::AsyncWrite + Unpin>(\n    stream: &mut W,'],
+    ]);
+    await patch(directory, 'upstream/content.rs', [
+      ['    pub duration: i32,\n', '    pub duration: i32,\n    pub locked: bool,\n'],
+      ['                    cover: ep_cov,\n', '                    cover: ep_cov,\n                    locked: eo["locked"].as_bool() == Some(true),\n'],
+      ['        let title = jstr(&vd["series_title"]);\n        let mut intro', `        let actual_id = jstr(&vd["series_id"]);
+        if !actual_id.is_empty() && actual_id != id {
+            return Err("分集目录与请求剧集不一致".into());
+        }
+        let title = jstr(&vd["series_title"]);
+        let mut intro`],
+      ['                Err(e) => last_err = Some(e),\n            }\n        }\n\n        Err(last_err.unwrap_or_else(|| "本集暂时无法播放',
+        `                Err(e) if [401, 403, 429].iter().any(|status| e.contains(&format!("HTTP {status}"))) => return Err(e),
+                Err(e) => last_err = Some(e),
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| "本集暂时无法播放`],
+    ]);
+    await patch(directory, 'media_server.rs', [
+      ['impl MediaServer {', `static YYTV_LOCAL: std::sync::LazyLock<Mutex<HashMap<u64, (String, Instant)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub async fn register_yytv_local(id: u64, file: String) -> Result<(), String> {
+    let mut files = YYTV_LOCAL.lock().await;
+    files.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(10));
+    if files.len() >= 64 { return Err("离线文件请求过多".into()); }
+    files.insert(id, (file, Instant::now()));
+    Ok(())
+}
+
+impl MediaServer {`],
+      ['    let mut range_header: Option<String> = None;',
+        '    let mut range_header: Option<String> = None;\n    let mut media_token = None;'],
+      ['                range_header = Some(v.trim().to_string());\n            }', `                range_header = Some(v.trim().to_string());
+            } else if k.trim().eq_ignore_ascii_case("x-yytv-media-token") {
+                media_token = Some(v.trim().to_string());
+            }`],
+      ['    let parts: Vec<&str> = request_line.split_whitespace().collect();', `    if let Ok(expected) = std::env::var("YYTV_LVGUO_MEDIA_TOKEN") {
+        if media_token.as_deref() != Some(expected.as_str()) {
+            write_simple_resp(&mut writer, 403, "Forbidden").await;
+            return Ok(());
+        }
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();`],
+      ['        write_simple_resp(&mut writer, 502, &err).await;', `        let status = [401, 403, 429].into_iter().find(|n| err.contains(&format!("HTTP {n}"))).unwrap_or(502);
+        write_simple_resp(&mut writer, status, "Media unavailable").await;`],
+      ["    let (path, query) = target.split_once('?').unwrap_or((target, \"\"));", `    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if let Some(id) = path.strip_prefix("/offline/").and_then(|value| value.parse::<u64>().ok()) {
+        let entry = YYTV_LOCAL.lock().await.remove(&id);
+        if let Some((file, at)) = entry.filter(|(_, at)| at.elapsed() < Duration::from_secs(10)) {
+            let _ = at;
+            if crate::http_server::stream_local_file(&mut writer, &file, range_header.as_deref(), method == "HEAD").await.is_err() {
+                write_simple_resp(&mut writer, 404, "Local media unavailable").await;
+            }
+        } else {
+            write_simple_resp(&mut writer, 404, "Not Found").await;
+        }
+        return Ok(());
+    }`],
+    ]);
+    const bin = path.join(directory, 'core/src/bin');
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(path.join(bin, 'yytv-lvguo.rs'), source);
+    const target = path.join(work, 'target');
+    execFileSync('cargo', ['build', '--locked', '--release', '--target', 'aarch64-apple-darwin', '-p', 'lvguo-core', '--bin', 'yytv-lvguo'], {
+      cwd: directory, env: { ...process.env, CARGO_TARGET_DIR: target }, stdio: 'inherit',
+    });
+    const built = path.join(target, 'aarch64-apple-darwin/release/yytv-lvguo');
+    execFileSync('/usr/bin/lipo', [built, '-verify_arch', 'arm64']);
+    await fs.mkdir(output, { recursive: true });
+    await fs.copyFile(built, binary);
+    await fs.copyFile(path.join(directory, 'LICENSE'), path.join(output, 'LICENSE'));
+    await fs.writeFile(path.join(output, 'build-id'), stamp);
+  } finally { await fs.rm(staging, { recursive: true, force: true }); }
+}
+
+if (require.main === module) buildLvguo().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { buildLvguo };
