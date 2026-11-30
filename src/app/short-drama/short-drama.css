@@ -1,0 +1,421 @@
+.short-drama-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: rgb(var(--c-page));
+  --c-accent: 22 139 255;
+  --c-accent-hover: 0 116 232;
+  --short-drama-gutter: clamp(16px, 3vw, 44px);
+  --short-drama-line: rgb(var(--c-line) / 75%);
+}
+.short-drama-main [hidden] { display: none; }
+.short-drama-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 0 var(--short-drama-gutter);
+  border-bottom: 1px solid var(--short-drama-line);
+}
+.short-drama-filters { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+.short-drama-local-actions { display: flex; gap: 4px; align-items: center; margin-inline-start: auto; min-width: 0; }
+.short-drama-local-actions button, .short-drama-context-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: rgb(var(--c-muted));
+  white-space: nowrap;
+}
+.short-drama-local-actions button:hover, .short-drama-context-action:hover:not(:disabled) {
+  background: rgb(var(--c-hover));
+  color: rgb(var(--c-content));
+}
+.short-drama-local-actions .short-drama-account-button { max-width: clamp(110px, 21vw, 210px); }
+.short-drama-account-button > svg { flex: none; }
+.short-drama-account-button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.short-drama-settings-button { min-width: 36px; }
+.short-drama-context-bar, .short-drama-feed-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px var(--short-drama-gutter);
+}
+.short-drama-context-bar strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.short-drama-context-bar, .short-drama-feed-controls { border-bottom: 1px solid var(--short-drama-line); }
+.short-drama-feed-controls { justify-content: space-between; flex: none; padding-inline: 10px; }
+.short-drama-feed-controls .short-drama-feed-next { color: rgb(var(--c-content)); }
+.short-drama-context-action:disabled { opacity: .55; }
+.short-drama-detail-actions button { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; }
+.short-drama-scroll { flex: 1 1 0; overflow: auto; padding: 20px var(--short-drama-gutter) 32px; }
+.short-drama-scroll:has(.short-drama-ranking-filters) { padding-top: 14px; }
+.short-drama-list-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.short-drama-list-title h1, .short-drama-detail h1 { font-size: clamp(24px, 3vw, 34px); font-weight: 700; line-height: 1.22; margin: 0; }
+.short-drama-filters { gap: 4px 7px; margin-bottom: 18px; }
+.short-drama-filters button {
+  min-height: 34px;
+  border-radius: 5px;
+  padding: 0 9px;
+  color: rgb(var(--c-muted));
+  white-space: nowrap;
+}
+.short-drama-filters button:hover { color: rgb(var(--c-content)); background: rgb(var(--c-hover)); }
+.short-drama-filters button[aria-pressed="true"] {
+  color: rgb(var(--c-content));
+  font-weight: 650;
+  background: rgb(var(--c-accent) / 14%);
+}
+.short-drama-history-refresh { margin-inline-start: auto; flex: none; }
+.short-drama-ranking-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 3px;
+  margin-bottom: 18px;
+}
+.short-drama-ranking-filters .short-drama-filters { margin: 0; }
+.short-drama-ranking-types button { font-size: 15px; }
+.short-drama-ranking-boards { border-inline-start: 1px solid var(--short-drama-line); padding-inline-start: 12px; }
+.short-drama-ranking-boards button { font-size: 14px; }
+@media (max-width: 755px) {
+  .short-drama-ranking-filters { flex-direction: column; align-items: flex-start; }
+  .short-drama-ranking-boards { border-inline-start: 0; padding-inline-start: 0; }
+}
+.short-drama-filters .short-drama-notify { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.short-drama-subtle, .short-drama-card-copy small, .short-drama-empty { color: rgb(var(--c-muted)); }
+.short-drama-subtle { font-size: .875rem; margin: 8px 0; }
+.short-drama-empty {
+  min-height: 160px;
+  display: grid;
+  place-items: center;
+  border-top: 1px solid var(--short-drama-line);
+  text-align: center;
+}
+.short-drama-message { margin: 8px var(--short-drama-gutter); font-size: .93rem; color: #ffb8a8; line-height: 1.5; }
+.short-drama-message a { color: #168bff; text-decoration: underline; text-underline-offset: 2px; }
+.short-drama-scroll .short-drama-message { margin-inline: 0; }
+.short-drama-scroll .short-drama-message button { margin-inline-start: 8px; }
+.short-drama-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(116px, 12vw, 172px), 1fr));
+  column-gap: clamp(12px, 1.7vw, 24px);
+  row-gap: 24px;
+}
+.short-drama-cards article { position: relative; min-width: 0; }
+.short-drama-poster {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 6%);
+  color: rgb(var(--c-muted));
+}
+.short-drama-poster img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+button.short-drama-poster:hover { outline: 1px solid rgb(255 255 255 / 35%); }
+.short-drama-highlight .short-drama-poster { outline: 2px solid #168bff; outline-offset: 3px; }
+.short-drama-card-copy { display: grid; gap: 3px; padding: 8px 1px 0; }
+.short-drama-card-title { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.short-drama-card-rank { flex: none; color: rgb(var(--c-info)); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.short-drama-card-copy strong { overflow: hidden; font-size: 15px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.short-drama-card-copy small { font-size: 13px; line-height: 1.4; }
+.short-drama-card-copy .short-drama-new { color: #8dc3ff; }
+.short-drama-card-actions {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+}
+.short-drama-cards article:hover .short-drama-card-actions,
+.short-drama-cards article:focus-within .short-drama-card-actions { opacity: 1; }
+@media (hover: none) { .short-drama-card-actions { opacity: 1; } }
+.short-drama-card-actions button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: rgb(15 15 15 / 95%);
+  color: #f5f5f5;
+}
+.short-drama-card-actions .short-drama-remove {
+  color: #8dc3ff;
+}
+.short-drama-progress, .short-drama-preparing {
+  position: absolute;
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: #fff;
+  background: rgb(15 15 15 / 94%);
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 650;
+}
+.short-drama-progress { top: 7px; left: 7px; }
+.short-drama-progress.is-completed { background: #164934; }
+.short-drama-preparing { bottom: 8px; left: 8px; right: 8px; }
+.short-drama-dialog.short-drama-detail-dialog {
+  width: min(1080px, calc(100% - 40px));
+  max-height: calc(100% - 40px);
+  overflow: hidden;
+}
+.short-drama-detail-dialog[open] { display: flex; flex-direction: column; }
+.short-drama-detail-dialog > header { flex: none; }
+.short-drama-detail-dialog > .short-drama-dialog-content {
+  display: block;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(16px, 2.5vw, 28px);
+}
+.short-drama-detail-back { margin: 0 0 12px -8px; }
+.short-drama-detail {
+  display: grid;
+  align-content: start;
+  align-items: start;
+  gap: clamp(18px, 2.5vw, 30px);
+}
+.short-drama-detail:has(> .short-drama-detail-aside:not(:empty)) {
+  grid-template-columns: minmax(0, 1fr) clamp(214px, 27vw, 286px);
+}
+.short-drama-detail-main {
+  display: grid;
+  grid-template-columns: clamp(104px, 13vw, 160px) minmax(0, 1fr);
+  align-items: start;
+  gap: 24px clamp(16px, 2.4vw, 32px);
+  max-width: 1000px;
+  min-width: 0;
+}
+.short-drama-detail-copy { min-width: 0; overflow-wrap: anywhere; }
+.short-drama-detail-copy h1[tabindex="-1"]:focus { outline: none; }
+.short-drama-detail-episodes { grid-column: 1 / -1; min-width: 0; }
+.short-drama-detail h2 { font-size: 18px; font-weight: 650; margin-bottom: 12px; }
+.short-drama-detail-aside {
+  display: grid;
+  min-width: 0;
+  gap: 20px;
+  padding-inline-start: clamp(14px, 1.8vw, 24px);
+  border-inline-start: 1px solid var(--short-drama-line);
+}
+.short-drama-detail-aside:empty { display: none; }
+.short-drama-detail-aside > p { margin: 0; }
+@media (max-width: 720px) {
+  .short-drama-dialog.short-drama-detail-dialog { width: calc(100% - 24px); max-height: calc(100% - 24px); }
+  .short-drama-detail:has(> .short-drama-detail-aside:not(:empty)) { grid-template-columns: minmax(0, 1fr); }
+  .short-drama-detail-aside { border-inline-start: 0; border-top: 1px solid var(--short-drama-line); padding: 20px 0 0; }
+}
+.short-drama-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.short-drama-detail-actions .short-drama-watched-toggle[aria-pressed="true"] { color: #9ae6b4; background: #164934; border-color: #31815a; }
+.short-drama-detail-actions .short-drama-watched-toggle[aria-pressed="true"]:hover:not(:disabled) { background: #205e43; }
+.short-drama-player-layout {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden auto;
+  background: #111;
+}
+.short-drama-native { width: 100%; height: 100%; background: #090909; }
+.short-drama-playback-column { display: contents; }
+.short-drama-player-layout:not(.short-drama-feed):has(.short-drama-player-info) .short-drama-native { height: max(280px, calc(100% - 68px)); }
+.short-drama-player-layout.short-drama-feed {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.short-drama-feed > .short-drama-playback-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden auto;
+  background: rgb(var(--c-page));
+  overscroll-behavior: contain;
+  scrollbar-color: rgb(var(--c-muted) / 40%) transparent;
+}
+.short-drama-feed .short-drama-playback-column > :is(.short-drama-native, .short-drama-feed-start) {
+  flex: 0 1 55%;
+  min-height: min(280px, 55%);
+}
+.short-drama-feed .short-drama-playback-column > .short-drama-native { flex-grow: 1; }
+.short-drama-feed-start { display: grid; place-items: center; padding: 20px; text-align: center; background: #090909; color: rgb(var(--c-muted)); }
+.short-drama-feed-sidebar {
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--short-drama-line);
+  background: rgb(var(--c-page));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: rgb(var(--c-muted) / 40%) transparent;
+}
+.short-drama-feed-sidebar > * { padding: 16px 20px 20px; }
+.short-drama-feed-sidebar > .short-drama-related { border-top: 1px solid var(--short-drama-line); }
+.short-drama-feed .short-drama-player-info {
+  flex: 0 0 auto;
+  display: block;
+  padding: 14px 20px 20px;
+  background: rgb(var(--c-page));
+}
+.short-drama-feed-catalog-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.short-drama-feed-catalog h2 { margin-bottom: 12px; font-size: 18px; font-weight: 650; }
+.short-drama-feed-catalog .short-drama-filters { margin: 0; }
+.short-drama-feed-catalog .short-drama-feed-genres { margin-top: 12px; gap: 4px; }
+.short-drama-feed-genres button { min-height: 34px; padding-inline: 9px; font-size: .86rem; }
+.short-drama-feed-catalog [aria-pressed="true"] { color: #a6cfff; border-color: rgb(var(--c-accent) / 42%); background: rgb(var(--c-accent) / 16%); }
+.short-drama-feed-catalog button:focus-visible, .short-drama-title-link:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+.short-drama-feed-results { margin-top: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 108px), 1fr)); gap: 16px 12px; }
+.short-drama-feed-results li { min-width: 0; }
+.short-drama-feed-card-cover { position: relative; }
+.short-drama-feed-results .short-drama-poster[aria-current] { box-shadow: inset 0 0 0 1px rgb(var(--c-accent)); }
+.short-drama-feed-results .short-drama-card-copy strong {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere;
+}
+.short-drama-feed-results .short-drama-title-link { min-height: 28px; align-content: start; }
+.short-drama-feed-card-preview {
+  position: absolute; inset: auto 0 0; padding: 10px 8px;
+  border-radius: 0 0 8px 8px; background: rgb(9 9 9 / 94%); color: #eee;
+  font-size: .8rem; line-height: 1.45; text-align: left; pointer-events: none; visibility: hidden;
+}
+.short-drama-feed-results [data-preview] .short-drama-feed-card-preview { visibility: visible; }
+.short-drama-feed-card-preview strong { display: block; margin-bottom: 4px; color: #aecfff; }
+.short-drama-feed-card-preview p {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere;
+}
+.short-drama-feed-more { width: 100%; min-height: 36px; margin-top: 6px; }
+.short-drama-feed-summary { display: grid; grid-template-columns: 60px minmax(0, 1fr); gap: 14px; align-items: start; }
+.short-drama-title-link { display: block; max-width: 100%; text-align: left; }
+.short-drama-title-link:hover:not(:disabled) { color: #a6cfff; text-decoration: underline; text-underline-offset: .18em; }
+.short-drama-card-copy .short-drama-title-link strong { display: block; }
+.short-drama-fitted-title { position: relative; width: 100%; min-width: 0; --short-drama-title-font: .9375rem; }
+.short-drama-card-copy .short-drama-fitted-title strong {
+  font-size: var(--short-drama-fitted-font, var(--short-drama-title-font));
+  font-weight: 700; white-space: normal; overflow-wrap: anywhere;
+}
+.short-drama-title-measure { position: absolute; inline-size: 0; block-size: 0; overflow: hidden; visibility: hidden; }
+.short-drama-title-measure > span { display: inline-block; font-size: var(--short-drama-title-font); font-weight: 700; white-space: nowrap; }
+.short-drama-related .short-drama-feed-card-play { display: inline-flex; align-items: center; gap: 6px; justify-self: start; margin: 0; }
+.short-drama-feed .short-drama-player-info h1 { font-size: clamp(19px, 1.8vw, 25px); }
+.short-drama-feed-summary-copy .short-drama-info-meta { margin-top: 4px; }
+.short-drama-feed-summary-copy .short-drama-synopsis { max-width: 60em; margin-top: 8px; font-size: .9rem; white-space: pre-line; }
+.short-drama-feed .short-drama-related .short-drama-cards {
+  grid-auto-flow: row;
+  grid-auto-columns: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  overflow: visible;
+}
+@media (max-width: 759px) {
+  .short-drama-player-layout.short-drama-feed { display: block; overflow: hidden auto; }
+  .short-drama-feed > .short-drama-playback-column { display: contents; }
+  .short-drama-feed .short-drama-playback-column > :is(.short-drama-native, .short-drama-feed-start) {
+    height: max(220px, 39vh); min-height: 0;
+  }
+  .short-drama-feed-sidebar { border-inline-start: 0; border-top: 1px solid var(--short-drama-line); overflow: visible; }
+  .short-drama-feed .short-drama-related .short-drama-cards { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); }
+}
+.short-drama-player-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+  border-top: 1px solid var(--short-drama-line);
+  padding: 28px var(--short-drama-gutter) 40px;
+}
+.short-drama-player-info h1 { font-size: clamp(24px, 3vw, 34px); font-weight: 700; line-height: 1.22; overflow-wrap: anywhere; }
+.short-drama-info-meta { margin-top: 8px; color: rgb(var(--c-muted)); font-size: .9rem; }
+.short-drama-topic-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.short-drama-topic-tags button {
+  min-height: 34px; padding: 4px 12px; border: 1px solid var(--short-drama-line);
+  border-radius: 7px; color: #a6cfff; background: rgb(var(--c-accent) / 8%); font-size: .9rem;
+}
+.short-drama-topic-tags button:hover { border-color: rgb(var(--c-accent)); background: rgb(var(--c-accent) / 16%); }
+.short-drama-synopsis { max-width: 68ch; margin-top: 16px; line-height: 1.7; overflow-wrap: anywhere; }
+.short-drama-original-novel { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin-top: 10px; color: rgb(var(--c-muted)); font-size: .9rem; line-height: 1.6; }
+.short-drama-original-novel .book-author-link { text-decoration-color: currentColor; }
+.short-drama-original-novel > button { font-size: .85rem; }
+.short-drama-novel-candidates { display: grid; gap: 8px; list-style: none; max-height: 42dvh; overflow-y: auto; overscroll-behavior: contain; }
+.short-drama-novel-candidates button { display: grid; gap: 4px; width: 100%; text-align: left; white-space: normal; }
+.short-drama-novel-candidates small { color: rgb(var(--c-muted)); }
+
+.short-drama-info-facts { display: grid; gap: 6px; margin-top: 16px; font-size: .9rem; }
+.short-drama-info-facts div { display: flex; align-items: baseline; gap: 12px; }
+.short-drama-info-facts dt { flex: none; color: rgb(var(--c-muted)); }
+.short-drama-info-facts dd { overflow-wrap: anywhere; }
+.short-drama-related h2 { margin-bottom: 12px; font-size: 19px; font-weight: 650; }
+.short-drama-player-info section > .short-drama-related { margin-top: 24px; }
+.short-drama-related .btn-ghost { margin: 0 8px 8px 0; min-height: 36px; }
+.short-drama-related [aria-current] { color: #8dc3ff; border-color: #168bff; opacity: 1; }
+.short-drama-related .short-drama-cards {
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(108px, 14vw, 160px);
+  grid-template-columns: none;
+  overflow-x: auto;
+  padding: 3px 3px 10px;
+}
+.short-drama-detail-aside .short-drama-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(86px, 100%), 1fr));
+  grid-auto-flow: row;
+  gap: 14px 10px;
+  overflow: visible;
+  padding-block-end: 3px;
+}
+.short-drama-detail-aside .short-drama-cards > article { max-width: 112px; }
+.short-drama-detail-aside .short-drama-card-copy strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.short-drama-episode-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(43px, 1fr));
+}
+.short-drama-episode-grid button {
+  min-height: 38px;
+  border: 1px solid var(--short-drama-line);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.short-drama-episode-grid button:not(:disabled):hover { background: rgb(255 255 255 / 10%); }
+.short-drama-episode-grid button[aria-current] { border-color: #168bff; color: #8dc3ff; }
+.short-drama-episode-grid button:disabled { opacity: .4; }
+.short-drama-episode-grid button[data-completed] { color: #9ae6b4; background: #164934; border-color: #31815a; }
+.short-drama-episode-grid button[data-completed]:hover:not(:disabled) { background: #205e43; }
+.short-drama-episode-grid button[data-completed][aria-current] { border-color: #168bff; }
+.short-drama-main :is(button, a):focus-visible { outline: 2px solid #168bff; outline-offset: 2px; }
+@media (max-width: 555px) {
+  .short-drama-list-title { align-items: baseline; }
+  .short-drama-filters .short-drama-notify { margin-left: 0; }
+}
+
+.short-drama-main [aria-pressed="true"] svg { fill: currentColor; }
+
+.short-drama-topic-dialog { width: min(920px, calc(100% - 32px)); overflow-y: auto; overscroll-behavior: contain; }
+.short-drama-topic-dialog > header { position: sticky; z-index: 1; top: 0; background: rgb(var(--c-surface-raised)); }
+.short-drama-topic-dialog .short-drama-cards { grid-template-columns: repeat(auto-fill, minmax(clamp(96px, 16vw, 139px), 1fr)); }
+.short-drama-topic-sentinel { height: 1px; }
+.short-drama-playlist h2 { font-size: 19px; font-weight: 650; }
+.short-drama-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.short-drama-setting span { display: grid; gap: 4px; }
+.short-drama-setting small, .short-drama-playlist p { color: rgb(var(--c-muted)); }
+.short-drama-playlist input { accent-color: #168bff; }
+.short-drama-dialog-error { color: #ffb8a8; }
+.short-drama-setting select { width: auto; }
+.short-drama-playlist header, .short-drama-playlist li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.short-drama-playlist header { flex-wrap: wrap; margin-bottom: 12px; }
+.short-drama-playlist label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.short-drama-playlist li { border-top: 1px solid var(--short-drama-line); padding: 4px 0; }
+.short-drama-queue-button { justify-self: start; color: rgb(var(--c-muted)); font-size: 12px; padding: 5px 8px; }
+.short-drama-queue-button[aria-pressed=true] { color: #8dc3ff; }
