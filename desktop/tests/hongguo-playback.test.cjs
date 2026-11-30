@@ -1,0 +1,191 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { Hongguo } = require('../hongguo.cjs');
+const { adjacentSeason, findVerifiedSeasons, didFinishEpisode, episodeCompletions, parseSeason, normalizeDownloads, seriesCompletion, setManualCompletion } = require('../hongguo-playback.cjs');
+
+const parse = value => {
+  const title = String(value || '');
+  const match = /^(.*?)第(\d+)季$/.exec(title);
+  return { base: match ? match[1] : title, season: match ? Number(match[2]) : 1, explicit: !!match };
+};
+const entry = (series_id, series_title) => ({ series_id, series_title });
+
+const publicDetail = (series_id, series_title, series_group_id) => ({
+  success: true, series_id, series_title, series_group_id,
+});
+
+test('verified related seasons share one request and retain partial results and failures for sixty seconds', async () => {
+  const host = Object.create(Hongguo.prototype);
+  const requests = [];
+  host.loadVerifiedSeasons = async seriesId => {
+    requests.push(seriesId);
+    if (seriesId === '99') throw new Error('offline');
+    return { rows: [{ id: '11', season: 1 }, { id: '33', season: 3 }], partial: true };
+  };
+  const start = Date.now();
+  const request = host.playerSeasons({ id: '11' });
+  assert.equal(host.playerSeasons({ id: '11' }), request);
+  await request;
+  host.refreshPlayerSeasons();
+  assert.equal(host.playerSeasons({ id: '33' }), request);
+  assert(host.seasonRequests.get('33').expires >= start + 60000);
+  assert.deepEqual(requests, ['11']);
+  host.seasonRequests.get('11').expires = Date.now() - 1;
+  await host.playerSeasons({ id: '33' });
+  assert.equal(host.playerSeasons({ id: '11' }), host.playerSeasons({ id: '33' }));
+  const failed = host.playerSeasons({ id: '99' });
+  assert.deepEqual(await failed, { rows: [], partial: true });
+  assert.equal(host.playerSeasons({ id: '99' }), failed);
+  assert.deepEqual(requests, ['11', '33', '99']);
+});
+
+test('browsing a season is read-only and playback requires a verified season and a specific playable episode', async () => {
+  const target = { id: '11', episode: 9 };
+  const host = Object.assign(Object.create(Hongguo.prototype), { playerTarget: target, window: {} });
+  const actions = [], messages = [];
+  const data = { series_id: '33', series_title: '示例短剧第3季', episodes: [{ vid_index: 1, vid: '3101', locked: true }, { vid_index: 2, vid: '3102' }, { vid_index: 3, vid: '3103' }] };
+  let searches = 0;
+  host.loadVerifiedSeasons = async () => { searches++; return { rows: [{ id: '11' }, { id: '33' }] }; };
+  host.send = payload => messages.push(payload);
+  host.invoke = async (...args) => {
+    actions.push(args);
+    if (args[0] === 'yytv-season-episodes') return { episodes: data.episodes, completedEpisodes: [2] };
+    if (args[0] === 'search-resolve') return { success: true, data };
+    if (args[0] === 'play-series') return { success: true };
+    assert.fail('unexpected action');
+  };
+  await host.playerAction('seasons');
+  assert.equal(await host.playerAction('season-episodes', '44'), null);
+  assert.equal(await host.playerAction('season-episode', { seriesId: '44', episode: 3 }), null);
+  assert.equal(await host.playerAction('season', '33'), null);
+  const directory = await host.playerAction('season-episodes', '33');
+  assert.deepEqual(directory.episodes.map(({ index }) => index), [1, 2, 3]);
+  assert.deepEqual(directory.completedEpisodes, [2]);
+  assert.deepEqual(actions, [['yytv-season-episodes', '33']]);
+  assert.equal(host.playerTarget, target);
+  assert.deepEqual(messages, []);
+  assert.equal(searches, 1);
+  await assert.rejects(host.playerAction('season-episode', { seriesId: '33', episode: 0 }), /无效/);
+  assert.equal(await host.playerAction('season-episode', { seriesId: '33', episode: 1 }), null);
+  assert.equal((await host.playerAction('season-episode', { seriesId: '33', episode: 3 })).success, true);
+  assert.deepEqual(actions.filter(([name]) => name === 'play-series'), [['play-series', { seriesId: '33', vidIndex: 3, resume: false }]]);
+  assert.equal(messages[0].episode, 3);
+});
+
+test('official group IDs keep separate adaptations of 全球死考 out of season lists', async () => {
+  const work = '全球死考：刚下刑场你让我去考试';
+  const first = '7675400266065136665', second = '7680524320346475582';
+  const other = '7697459724635098174', independent = '7669257255384009752';
+  const group = '7679071746556693528';
+  const facts = new Map([
+    [first, publicDetail(first, work + '第一季', group)],
+    [second, publicDetail(second, work + '第二季', group)],
+    [other, publicDetail(other, work + '第一季', '7703077109895269401')],
+    [independent, publicDetail(independent, work, null)],
+  ]);
+  const hits = [];
+  const pages = [
+    { success: true, hasMore: true, results: [entry(other, work + '第一季'), entry(independent, work.replace('：', ':'))] },
+    { success: true, hasMore: false, results: [entry(second, work + '第二季'), entry(second, work + '第二季')] },
+  ];
+  const parseChinese = title => parse(title.replace('第一季', '第1季').replace('第二季', '第2季'));
+  const options = {
+    detail: facts.get(first), seasonTitle: parseChinese,
+    search: async (_query, page) => { hits.push(page); return pages[page - 1]; },
+    publicDetails: async key => facts.get(key),
+  };
+  const result = await findVerifiedSeasons({ id: first, title: work + '第一季' }, options);
+  assert.deepEqual(hits, [1, 2]);
+  assert.equal(result.partial, false);
+  assert.deepEqual(result.rows.map(row => row.id), [first, second]);
+  assert.equal(adjacentSeason(result.rows, first).id, second);
+  assert.equal(adjacentSeason([...result.rows, { id: '7', season: 2 }], first), null);
+  assert.equal(parseSeason('某短剧故事2026', parse).explicit, false);
+});
+
+test('a standalone drama stays separate and unavailable or mismatched detail never verifies a season', async () => {
+  const work = '示例剧集';
+  const current = { id: '123', title: work };
+  const options = {
+    seasonTitle: parse,
+    search: async () => ({ success: true, hasMore: false, results: [entry('456', work + '2')] }),
+    publicDetails: async () => publicDetail('457', work + '2', '444'),
+  };
+  const independent = await findVerifiedSeasons(current, {
+    ...options, detail: publicDetail('123', work, null),
+    search: async () => assert.fail('a standalone title needs no name search'),
+  });
+  assert.deepEqual(independent, { rows: [{ id: '123', title: work, season: 1 }], partial: false });
+  const mismatch = await findVerifiedSeasons(current, { ...options, detail: publicDetail('123', work, '444') });
+  assert.deepEqual(mismatch, { rows: independent.rows, partial: true });
+  const unavailable = await findVerifiedSeasons(current, { ...options, detail: { success: false } });
+  assert.deepEqual(unavailable, mismatch);
+});
+
+test('the season list includes linked aliases and excludes pending seasons and other groups', async () => {
+  const group = '444';
+  const facts = new Map([
+    ['101', publicDetail('101', '莞城往事：八十五块闯出亿万身家', group)],
+    ['102', publicDetail('102', '莞城往事：我的房东叫红姐第2季', group)],
+    ['103', publicDetail('103', '莞城往事：我的房东叫红姐第3季', group)],
+    ['104', { ...publicDetail('104', '莞城往事：八十五块闯出亿万身家第4季', group), cover: 'https://example.com/s4.jpg' }],
+    ['105', publicDetail('105', '莞城往事：八十五块闯出亿万身家第5季', group)],
+    ['106', publicDetail('106', '莞城往事：我的房东叫红姐第6季', group)],
+    ['950', publicDetail('950', '莞城往事：我的房东叫红姐第5季', '555')],
+  ]);
+  const seen = [];
+  const result = await findVerifiedSeasons({ id: '103', title: facts.get('103').series_title }, {
+    seasonTitle: parse, detail: facts.get('103'),
+    relatedSeasons: async () => ['101', '102', '104', '105', '106', '950'].map(seriesId => ({
+      seriesId, season: seriesId === '950' ? 5 : Number(seriesId) - 100, pending: seriesId === '106', playable: true,
+      cover: seriesId === '105' ? 'http://example.com/insecure.jpg' : 'https://example.com/related.jpg', total: 48,
+    })),
+    search: async () => ({ success: true, hasMore: false, results: [...facts.values(),
+      { ...publicDetail('105', '莞城往事：我的房东叫红姐第5季', group), cover: 'https://example.com/s5.jpg' },
+    ] }),
+    publicDetails: async key => { seen.push(key); return facts.get(key); },
+  });
+  assert.deepEqual(result.rows.map(({ id, season }) => [id, season]), [
+    ['101', 1], ['102', 2], ['103', 3], ['104', 4], ['105', 5],
+  ]);
+  assert.equal(seen.includes('106'), false);
+  assert.equal(result.rows.find(row => row.id === '102').cover, 'https://example.com/related.jpg');
+  assert.equal(result.rows.find(row => row.id === '104').cover, 'https://example.com/s4.jpg');
+  const fifth = result.rows.find(row => row.id === '105');
+  assert.equal(fifth.seriesId, '105');
+  assert.equal(fifth.cover, 'https://example.com/s5.jpg');
+  assert.equal(fifth.total, 48);
+  assert.deepEqual(adjacentSeason(result.rows, '103'), result.rows[3]);
+});
+
+test('the global download drawer gets only display fields from short-drama tasks', () => {
+  const task = { id: 'abc', title: '第一集', status: 'downloading', progress: 12, savePath: '/private', writer: {} };
+  assert.deepEqual(normalizeDownloads([task]), [{ id: 'abc', title: '第一集', status: 'downloading', progress: 12, error: '' }]);
+});
+
+test('completed episodes require an actual ending and older records confirm only the saved finale', () => {
+  assert.equal(didFinishEpisode(2, 60, { duration: 60, ended: true }), true);
+  assert.equal(didFinishEpisode(2, 60, { duration: 60, ended: false }), false);
+  assert.equal(didFinishEpisode(2, 30, { duration: 60, ended: true }), false);
+  assert.deepEqual(episodeCompletions({ completedEpisode: 42, vid_index: 35 }), [42]);
+  assert.deepEqual(episodeCompletions({ completedEpisode: 42, yytvCompletedEpisodes: [2, 2, 42, 0] }), [2, 42]);
+});
+
+test('marking a short drama complete covers its current episode list and undo preserves real viewing', () => {
+  const series = { total: 4, episodes: [1, 2, 3, 4].map(vid_index => ({ vid_index, locked: vid_index === 4 })) };
+  const watched = { vid_index: 2, currentTime: 19, watched: true, updatedAt: 123, yytvCompletedEpisodes: [1] };
+  const manual = setManualCompletion(series, watched, true);
+  assert.deepEqual(seriesCompletion(series, manual), { episodes: [1, 2, 3, 4], markedWatched: true, total: 4 });
+  assert.equal(manual.vid_index, 2);
+  assert.equal(manual.currentTime, 19);
+  assert.equal(manual.updatedAt, 123);
+  assert.deepEqual(setManualCompletion(series, manual, false), watched);
+
+  const extended = { total: 5, episodes: [...series.episodes, { vid_index: 5 }] };
+  assert.deepEqual(seriesCompletion(extended, manual), { episodes: [1, 2, 3, 4], markedWatched: false, total: 5 });
+  const markOnly = setManualCompletion(series, undefined, true);
+  assert.equal(markOnly.watched, undefined);
+  assert.equal(markOnly.vid_index, undefined);
+  assert.equal(setManualCompletion(series, markOnly, false), undefined);
+  assert.throws(() => setManualCompletion({ episodes: [] }, undefined, true), /先加载/);
+});

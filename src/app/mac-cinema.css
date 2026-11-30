@@ -1,0 +1,156 @@
+.mac-titlebar {
+  --mac-titlebar-height: 56px;
+  --mac-navigation-font-size: 16px;
+  --cinema-accent-text: var(--cinema-brand-blue);
+  border-bottom: 1px solid rgb(var(--c-line) / .65);
+  backdrop-filter: blur(18px);
+}
+
+.mac-titlebar .site-header-inner {
+  min-height: var(--mac-titlebar-height);
+  max-width: none;
+  padding: 0 18px 0 88px;
+  gap: clamp(9px, 1.35vw, 22px);
+  -webkit-app-region: drag;
+}
+
+:is(.mac-titlebar, .mac-content-toolbar, .mac-reader .reader-topbar) :is(a, button, input, form, details, select) {
+  -webkit-app-region: no-drag;
+}
+.mac-titlebar .topbar-tools { -webkit-app-region: no-drag; }
+.mac-titlebar .brand-wordmark { font-size: 23px; }
+.mac-titlebar .catalog-nav { height: auto; gap: clamp(9px, 1.35vw, 22px); }
+.mac-titlebar .catalog-nav :is(button, a), .mac-titlebar .site-header-inner > .header-link {
+  position: relative;
+  font-size: var(--mac-navigation-font-size);
+  font-weight: 500;
+  line-height: 1.35;
+  padding: 9px 1px;
+  height: auto;
+}
+.mac-titlebar .catalog-nav :is(button[aria-selected=true], a.is-active),
+.mac-titlebar .site-header-inner > .header-link.is-active {
+  font-weight: 650;
+}
+.mac-titlebar .catalog-nav button[aria-selected=true]::after,
+.mac-titlebar .catalog-nav > .header-link.is-active::after,
+.mac-titlebar .site-header-inner > .header-link.is-active::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 1px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgb(var(--cinema-brand-blue));
+}
+.mac-titlebar .topbar-search { min-width: 115px; max-width: 300px; }
+.mac-titlebar .topbar-search input {
+  font-size: 15px;
+  border-color: rgb(var(--cinema-brand-blue) / .6);
+  background: rgb(var(--c-chip) / .65);
+}
+.mac-titlebar .topbar-search input:focus { border-color: rgb(var(--cinema-brand-blue)); }
+.mac-titlebar .topbar-tools { width: auto; margin-left: auto; gap: 3px; }
+.mac-titlebar .topbar-tools > :is(button, .topbar-more) { flex: none; }
+.mac-titlebar .topbar-tools > button, .mac-titlebar .topbar-more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 31px;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 6px;
+}
+.mac-titlebar .topbar-tools > :is(button, .topbar-more > summary):hover {
+  color: rgb(var(--c-content));
+  background: rgb(var(--c-hover));
+}
+.mac-titlebar .topbar-tools svg { width: 17px; height: 17px; flex: none; }
+.mac-titlebar .cache-nav { margin: 0; border: none; font-size: 12px; }
+.mac-titlebar :is(.cache-nav-label, .follow-nav-label) { display: none; }
+.mac-titlebar .follow-badge { position: absolute; top: -2px; right: -2px; }
+.download-nav { color: rgb(var(--c-muted)); }
+.download-nav-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgb(var(--cinema-brand-blue));
+  box-shadow: 0 0 0 2px rgb(var(--c-page));
+  pointer-events: none;
+}
+
+@media (min-width: 971px) {
+  .mac-titlebar :is(.cache-nav, .server-nav, .topbar-more) { margin-inline-start: 6px; }
+}
+
+.watch-header.mac-content-toolbar, .mac-reader .reader-topbar {
+  padding-inline-start: 88px;
+  -webkit-app-region: drag;
+}
+.mac-content-toolbar :is(.watch-tools, .watch-heading), .mac-reader .reader-topbar nav { -webkit-app-region: no-drag; }
+.mac-reader.is-immersive { padding-top: 38px; }
+
+body:has(.mac-titlebar) :is(.catalog-hero, .hero-skeleton) { height: clamp(300px, 45dvh, 420px); }
+body:has(.mac-titlebar) .hero-copy { padding-block: 22px 48px; }
+body:has(.mac-titlebar) .hero-copy h1 { font-size: clamp(34px, 4.4vw, 62px); margin-bottom: 12px; }
+body:has(.mac-titlebar) .hero-eyebrow { margin-bottom: 9px; }
+body:has(.mac-titlebar) .hero-eyebrow span { color: #60baff; }
+body:has(.mac-titlebar) .hero-actions { margin-top: 18px; }
+body:has(.mac-titlebar) .cinema-play { color: #fff; background: #0065cb; }
+body:has(.mac-titlebar) .cinema-play:hover { background: #0858b3; }
+
+.desktop-detail-overlay {
+  padding: clamp(12px, 2.4vw, 32px);
+  background: rgb(0 0 0 / .63);
+}
+.desktop-detail-overlay.is-catalog-popup {
+  z-index: 39;
+  top: 57px;
+}
+.desktop-detail-overlay .cinema-detail {
+  max-width: 760px;
+  box-shadow: 0 18px 64px rgb(0 0 0 / .5);
+  animation: mac-detail-enter .18s ease-out;
+}
+.desktop-detail-overlay .detail-header { padding: 7px 12px 7px 24px; font-size: 14px; }
+.desktop-detail-overlay .detail-body { padding: 22px 24px 28px; }
+.desktop-detail-overlay .detail-overview { gap: 16px; }
+.desktop-detail-overlay .detail-poster { width: 110px; }
+.desktop-detail-overlay h2 { font-size: 25px; margin-bottom: 10px; }
+.desktop-detail-overlay :is(.detail-metadata, .detail-ratings) { font-size: 14px; gap: 3px 11px; }
+.desktop-detail-overlay .detail-actions { gap: 8px; margin-top: 14px; }
+.desktop-detail-overlay .detail-play { background: #0065cb; }
+.desktop-detail-overlay .detail-play:hover:not(:disabled) { background: #0858b3; }
+.desktop-detail-overlay .detail-actions :is(.detail-play, .follow-button) { font-size: 15px; min-height: 42px; padding: 7px 11px; }
+.desktop-detail-overlay .detail-disclosure { margin-top: 14px; padding-top: 11px; font-size: 15px; }
+.detail-source-count { color: rgb(var(--c-faint)); font-size: 13px; font-weight: 400; }
+@keyframes mac-detail-enter {
+  from { transform: translateY(6px) scale(.99); opacity: .65; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-detail-overlay .cinema-detail { animation: none; }
+}
+
+@media (max-width: 970px) {
+  .mac-titlebar { --mac-navigation-font-size: 14px; }
+  .mac-titlebar .site-header-inner { gap: 8px; padding-inline-end: 10px; }
+  .mac-titlebar .catalog-nav { gap: 9px; }
+  .mac-titlebar .topbar-search { max-width: 170px; padding-inline-start: 10px; }
+  .mac-titlebar .topbar-search input { font-size: 14px; }
+  .mac-titlebar .topbar-tools { gap: 1px; }
+  .mac-titlebar .cache-nav-bytes { display: none; }
+  .mac-reader .reader-topbar nav .reader-action { padding-inline: 6px; }
+}
+@media (max-width: 860px) {
+  .mac-titlebar .site-header-inner:has(> a[href="/hghub"]) { flex-wrap: wrap; row-gap: 5px; padding-block: 5px; }
+  .mac-titlebar .site-header-inner:has(> a[href="/hghub"]) .topbar-search { order: 3; flex-basis: 100%; max-width: none; padding-inline-start: 0; }
+}
+@media (max-width: 740px) {
+  .mac-titlebar .site-header-inner { flex-wrap: wrap; padding-block: 5px; }
+  .mac-titlebar .topbar-search { order: 2; max-width: none; min-width: 180px; }
+  .mac-titlebar .topbar-tools { order: 2; }
+  .mac-titlebar .catalog-nav { order: 0; }
+}

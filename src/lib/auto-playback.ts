@@ -1,0 +1,164 @@
+import { api } from './client-api';
+import { catalogYear, sameTitle, matchingCandidates } from './catalog';
+import { sourceSupportsKind, isAnimeEpisodeReference, type SourceMediaKind } from './source-policy';
+import { qualityKey } from './quality';
+import { isSourceDisabled, isInDisabledSubscription, resolveSource, useAppStore } from './store';
+import type { PlaybackProbe, SearchResultItem, SourceConfig, VideoDetail } from './types';
+import { isPreviewLabel } from './following';
+
+export interface EpisodeTarget { index: number; label?: string; count: number }
+export interface PlaybackChoice { item: SearchResultItem; source: SourceConfig; detail: VideoDetail; index: number; url: string; probe: PlaybackProbe }
+const keyOf = (item: SearchResultItem) => `${item.sourceKey}:${item.vodId}`;
+export const playbackCandidateKey = keyOf;
+
+/** 范围集/预告/上下集保留差异，不能把分段或全集误当第 1 集。 */
+export function episodeIdentity(label?: string): string | undefined {
+  const text = label?.normalize('NFKC').trim();
+  if (!text || isPreviewLabel(text) || /花絮|解说|全集|\d+\s*[-~至]\s*\d+/.test(text)) return undefined;
+  const chinese = text.match(/^第?([零〇一二两三四五六七八九十百千]+)(?:集|话|期)(.*)$/);
+  if (chinese) {
+    const digits = '零一二三四五六七八九';
+    let value = 0; let number = 0;
+    for (const char of chinese[1].replace(/两/g, '二').replace(/〇/g, '零')) {
+      const unit = char === '十' ? 10 : char === '百' ? 100 : char === '千' ? 1000 : 0;
+      if (unit) { value += (number || 1) * unit; number = 0; } else number = digits.indexOf(char);
+    }
+    return `${value + number}:${chinese[2].replace(/\s+/g, '')}`;
+  }
+  const match = text.match(/^(?:第\s*|ep\s*)?0*(\d+)\s*(?:集|话|期)?\s*(.*)$/i);
+  return match ? `${Number(match[1])}:${match[2].replace(/\s+/g, '')}` : undefined;
+}
+
+export function matchEpisode(target: EpisodeTarget, detail: VideoDetail): number | undefined {
+  const labels = detail.episodeLabels;
+  if (target.label && isPreviewLabel(target.label)) {
+    const exact = labels?.findIndex((label) => label === target.label);
+    return exact !== undefined && exact >= 0 ? exact : detail.episodes.length === 1 && isPreviewLabel(`${labels?.[0] || ''} ${detail.videoInfo.remarks || ''}`) ? 0 : undefined;
+  }
+  if (target.count === 1 && detail.episodes.length === 1) {
+    return isPreviewLabel(`${labels?.[0] || ''} ${detail.videoInfo.remarks || ''}`) || /花絮|解说/.test(labels?.[0] || '') ? undefined : 0;
+  }
+  const expected = episodeIdentity(target.label) ?? (!target.label ? `${target.index + 1}:` : undefined);
+  if (expected && labels?.length) {
+    const index = labels.findIndex((label) => episodeIdentity(label) === expected);
+    return index >= 0 ? index : undefined;
+  }
+  // 正片、语言版本或命名特别篇可能没有数字集号；只接受唯一的同名条目，不能猜索引。
+  if (target.label && labels?.length) {
+    const matches = labels.flatMap((label, index) => label.trim() === target.label!.trim() && detail.episodes[index] ? [index] : []);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  // 缺少集名时仅接受相同长度的目录，禁止「第 N 集不存在就退回第 1 集」。
+  return !labels?.length && detail.episodes.length === target.count && target.index < detail.episodes.length ? target.index : undefined;
+}
+
+export function canResume(duration: number | undefined, previous: number, position: number): boolean {
+  if (position <= 10 || previous <= 0) return true;
+  return Boolean(duration && position < duration - 2 && Math.abs(duration - previous) <= Math.max(90, previous * 0.08));
+}
+
+/** 流畅优先；能承载当前码率时比较画质，同档比较真实分片吞吐与响应。 */
+export function comparePlayback(a: PlaybackProbe, b: PlaybackProbe): number {
+  const sustainable = (p: PlaybackProbe) => p.bandwidth && p.kbps ? Number(p.kbps * 1000 >= p.bandwidth * 1.3) : 1;
+  const tier = (p: PlaybackProbe) => Math.round((p.height || 0) / 120);
+  return Number(b.playable) - Number(a.playable) || sustainable(b) - sustainable(a) || tier(b) - tier(a) || (b.kbps || 0) - (a.kbps || 0) || (a.latencyMs || 0) - (b.latencyMs || 0);
+}
+
+const metrics = new Map<string, { probe: PlaybackProbe; time: number }>();
+
+type PlaybackOptions = { signal?: AbortSignal; exclude?: Set<string>; position?: number; duration?: number; budgetMs?: number; graceMs?: number; kind?: SourceMediaKind; year?: string };
+export async function choosePlayback(items: SearchResultItem[], target: EpisodeTarget, options: PlaybackOptions = {}): Promise<PlaybackChoice> {
+  const state = useAppStore.getState();
+  const preferred = items.filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return source?.preferred === true && sourceSupportsKind(source, options.kind) && !options.exclude?.has(item.sourceKey) && !options.exclude?.has(keyOf(item)); });
+  if (!preferred.length) return chooseCandidates(items, target, options);
+  try { return await chooseCandidates(preferred, target, { ...options, budgetMs: Math.min(options.budgetMs || 8500, 6500) }); }
+  catch (error) {
+    options.signal?.throwIfAborted();
+    let backups = items.filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return !!source && source.preferred !== true && sourceSupportsKind(source, options.kind) && !options.exclude?.has(item.sourceKey) && !options.exclude?.has(keyOf(item)); });
+    if (!backups.length) {
+      const store = useAppStore.getState();
+      const sources = [...new Set(store.selectedKeys)].map(key => resolveSource(store, key)).filter((source): source is SourceConfig => !!source && source.preferred !== true && sourceSupportsKind(source, options.kind) && !isSourceDisabled(store, source.key) && !isInDisabledSubscription(store, source.key));
+      if (sources.length) {
+        const result = await api.search(items[0].name, sources, store.yellowFilter, { signal: options.signal, kind: options.kind, includeBackups: true });
+        backups = matchingCandidates(result.list, items[0].name, options.year || items[0].year);
+      }
+    }
+    if (!backups.length) throw error;
+    return chooseCandidates(backups, target, options);
+  }
+}
+async function chooseCandidates(items: SearchResultItem[], target: EpisodeTarget, options: PlaybackOptions): Promise<PlaybackChoice> {
+  const state = useAppStore.getState();
+  const candidates = items.filter((item) => !options.exclude?.has(keyOf(item)) && !options.exclude?.has(item.sourceKey)).slice(0, 30)
+    .sort((a, b) => {
+      const recent = (item: SearchResultItem) => { const value = metrics.get(keyOf(item)); return value && Date.now() - value.time < 60_000 ? value.probe : undefined; };
+      const pa = recent(a); const pb = recent(b);
+      const qa = state.qualityMap[qualityKey(a.sourceKey, a.vodId)]?.height || 0;
+      const qb = state.qualityMap[qualityKey(b.sourceKey, b.vodId)]?.height || 0;
+      return (pa && pb ? comparePlayback(pa, pb) : Number(Boolean(pb?.playable)) - Number(Boolean(pa?.playable))) || qb - qa;
+    });
+  if (!candidates.length) throw new Error('没有其他匹配的播放源');
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  return new Promise((resolve, reject) => {
+    const ready: PlaybackChoice[] = [];
+    let cursor = 0; let finished = false;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error?: Error) => {
+      if (finished) return;
+      finished = true; clearTimeout(deadline); if (grace) clearTimeout(grace);
+      signal.removeEventListener('abort', onAbort);
+      const best = ready.sort((a, b) => comparePlayback(a.probe, b.probe))[0];
+      controller.abort();
+      if (error) reject(error); else if (best) resolve(best); else reject(new Error('暂未找到可播放的对应剧集，请重试或手动选源'));
+    };
+    const onAbort = () => finish(new DOMException('已取消', 'AbortError'));
+    const deadline = setTimeout(() => finish(), options.budgetMs ?? 8500);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    const worker = async () => {
+      while (!finished && cursor < candidates.length) {
+        const item = candidates[cursor++];
+        const source = resolveSource(useAppStore.getState(), item.sourceKey, { url: item.sourceUrl, name: item.sourceName });
+        if (!source || !sourceSupportsKind(source, options.kind)) continue;
+        try {
+          const detail = await api.detail(item.vodId, source, signal, options.kind);
+          if (!sameTitle(detail.videoInfo.title || item.name, item.name)) continue;
+          if (catalogYear(options.year || item.year) && catalogYear(detail.videoInfo.year) && catalogYear(options.year || item.year) !== catalogYear(detail.videoInfo.year)) continue;
+          const index = matchEpisode(target, detail);
+          if (index === undefined) continue;
+          const reference = detail.episodes[index];
+          const url = isAnimeEpisodeReference(reference) ? await api.resolvePlayback(reference, signal, options.kind) : reference;
+          const probe = await api.playbackProbe(url, signal, (options.position || 0) > 10);
+          if (finished || signal.aborted) return;
+          metrics.set(keyOf(item), { probe, time: Date.now() });
+          if (metrics.size > 200) metrics.delete(metrics.keys().next().value!);
+          if (!probe.playable || !canResume(probe.duration, options.duration || 0, options.position || 0)) continue;
+          if (probe.height) useAppStore.getState().setQuality({ [qualityKey(item.sourceKey, item.vodId)]: { height: probe.height, from: 'probe', timestamp: Date.now() } });
+          ready.push({ item, source, detail, index, url, probe });
+          // 第一条可播后只留短窗口比较并发候选，不等最慢的十几家全部返回。
+          grace ??= setTimeout(() => finish(), options.graceMs ?? 800);
+        } catch { if (signal.aborted) return; }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(3, candidates.length) }, worker)).then(() => finish()).catch(() => finish());
+  });
+}
+
+const CONTEXT_PREFIX = 'libretv-playback:';
+export function savePlaybackContext(items: SearchResultItem[]): string {
+  // getRandomValues remains available on LAN HTTP, unlike randomUUID.
+  const id = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  try {
+    const keys = Object.keys(sessionStorage).filter((key) => key.startsWith(CONTEXT_PREFIX));
+    for (const key of keys.slice(0, Math.max(0, keys.length - 7))) sessionStorage.removeItem(key);
+    sessionStorage.setItem(CONTEXT_PREFIX + id, JSON.stringify(items.slice(0, 50)));
+  } catch { /* 重启/存储不可用时按片名重新发现，播放链接仍可独立打开。 */ }
+  return id;
+}
+export function loadPlaybackContext(id: string): SearchResultItem[] {
+  try {
+    const items = JSON.parse(sessionStorage.getItem(CONTEXT_PREFIX + id) || '[]');
+    return Array.isArray(items) ? items.filter((item) => typeof item.sourceKey === 'string' && typeof item.vodId === 'string' && typeof item.name === 'string').slice(0, 50) : [];
+  } catch { return []; }
+}
