@@ -9,7 +9,7 @@ const { readLocalShortDramaHistory, readLocalShortDramaWatched } = require('./ho
 const { originalNovel } = require('./hongguo-original-novel.cjs');
 const { PROTOCOL, bridgeCheck, hongguoBridge } = require('./hongguo-bridge.cjs');
 const { createOnlineCacheCleanup, findPlaybackCache, manageCompatCache, manageOnlineCache } = require('./hongguo-cache.cjs');
-const { adjacentSeason, didFinishEpisode, episodeCompletions, findVerifiedSeasons, normalizeDownloads, permittedDownloadActions, playbackEpisodes, seasonGroup, seriesCompletion, setManualCompletion } = require('./hongguo-playback.cjs');
+const { adjacentSeason, didFinishEpisode, episodeCompletions, findVerifiedSeasons, normalizeDownloads, permittedDownloadActions, playbackEpisodes, progressIndex, seasonGroup, seriesCompletion, setManualCompletion } = require('./hongguo-playback.cjs');
 const { browseDramaTopic, dramaVersions, loadRecommendationCatalogs, mergePublicRecommendations, pacedCatalog, recommendationFormatLabel, recommendDramas } = require('./hongguo-recommendations.cjs');
 const { findUpcomingSeason, relatedWorks } = require('./hongguo-account-actions.cjs');
 const { LvguoCore, isLvguoDenied } = require('./lvguo-core.cjs');
@@ -175,9 +175,11 @@ function registerHongguoSchemes() {
 }
 
 class Hongguo {
-  constructor({ bundled, directory, onFollowChange = () => {}, onReservationOnline = () => {}, onReserved = () => {}, onReservationLogin = () => {} }) {
+  constructor({ bundled, directory, log = () => {}, onFollowChange = () => {}, onReservationOnline = () => {}, onReserved = () => {}, onReservationLogin = () => {} }) {
     this.bundled = bundled;
     this.data = path.join(directory, 'Profile');
+    this.log = log;
+    this.playbackTimingSamples = 0;
     this.lvguo = new LvguoCore(path.join(path.dirname(bundled), 'lvguo-core', 'yytv-lvguo'), path.join(directory, 'LvguoCore'));
     this.onFollowChange = onFollowChange;
     this.onReservationLogin = onReservationLogin;
@@ -538,6 +540,17 @@ class Hongguo {
   async playerAction(name, value) {
     const target = this.playerTarget;
     if (!this.isActivePlayer(target)) return null;
+    if (name === 'playback-timing') {
+      const { episode, path, totalMs, waitForBufferMs, waitForSourceMs, firstFrameMs } = value || {};
+      const times = [totalMs, waitForBufferMs, waitForSourceMs, firstFrameMs];
+      if (!Number.isSafeInteger(episode) || episode < 1 || episode > 10000
+        || !['warm', 'prepared', 'online'].includes(path)
+        || !times.every(ms => Number.isSafeInteger(ms) && ms >= 0 && ms <= 120000)) return null;
+      if (++this.playbackTimingSamples % 20 === 0 || totalMs >= 150) {
+        this.log(`Short drama handoff episode=${episode} path=${path} totalMs=${totalMs} waitForBufferMs=${waitForBufferMs} waitForSourceMs=${waitForSourceMs} firstFrameMs=${firstFrameMs}`);
+      }
+      return true;
+    }
     if (name === 'context') return this.playerContext(target);
     if (name === 'seasons') {
       const result = await this.playerSeasons(target);
@@ -1000,7 +1013,7 @@ class Hongguo {
     };
     const start = require(path.join(runtime, 'main.js'));
     await start({
-      didFinishEpisode, episodeCompletions, seriesCompletion, setManualCompletion,
+      didFinishEpisode, episodeCompletions, progressIndex, seriesCompletion, setManualCompletion,
       findPlaybackCache,
       corePlayback: (...args) => this.lvguo.prepare(...args),
       coreOffline: (...args) => this.lvguo.offline(...args),

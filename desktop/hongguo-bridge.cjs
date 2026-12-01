@@ -9,7 +9,7 @@ const REQUIRED_CHANNELS = [
   'open-account-web-login', 'logout-account', 'yytv-account-library-read', 'yytv-cache-access',
   'start-account-login', 'poll-account-login', 'cancel-account-login',
   'get-series-episodes', 'get-episode-comments', 'get-public-details', 'yytv-episode-completions', 'download-single-episode',
-  'yytv-download-episodes', 'yytv-download-prefs', 'yytv-playback-prefs', 'yytv-series-completion', 'yytv-manual-completion-index',
+  'yytv-download-episodes', 'yytv-download-prefs', 'yytv-playback-prefs', 'yytv-series-completion', 'yytv-progress-index',
   'get-download-tasks', 'stop-download', 'retry-task', 'open-folder', 'yytv-small-window-pin',
 ];
 function bridgeCheck(handlers) {
@@ -157,22 +157,8 @@ async function hongguoBridge(host, action, input = {}) {
     }
     case 'history-episode-total':
       return host.historyEpisodeTotal(requireSeriesId(input.id));
-    case 'progress': {
-      const result = requireGood(await invoke('get-watch-history'), '暂时无法读取短剧进度');
-      const progress = Object.fromEntries((result.results || []).flatMap(row => {
-        const seriesId = id(row?.series_id);
-        const episode = Number(row?.vid_index);
-        return seriesId && Number.isSafeInteger(episode) && episode > 0
-          ? [[seriesId, { episode, total: Number(row.total) || 0, completed: row.completed === true }]]
-          : [];
-      }));
-      for (const [seriesId, total] of Object.entries(await invoke('yytv-manual-completion-index'))) {
-        if (id(seriesId) && Number.isSafeInteger(total) && total > 0) {
-          progress[seriesId] = { episode: progress[seriesId]?.episode || 0, total, completed: true };
-        }
-      }
-      return progress;
-    }
+    case 'progress':
+      return invoke('yytv-progress-index');
     case 'account': {
       const account = await host.library.status();
       return account ? { nickname: account.nickname } : null;

@@ -35,6 +35,27 @@ function seriesCompletion(series, record) {
   };
 }
 
+function progressIndex(seriesRegistry, playback) {
+  const progress = {};
+  for (const series of seriesRegistry) {
+    const seriesId = id(series.series_id);
+    const record = seriesId && playback[seriesId];
+    if (!record) continue;
+    const watched = (record.watched === true || Number(record.currentTime) > 0)
+      && Number.isFinite(record.updatedAt) && Number.isSafeInteger(record.vid_index) && record.vid_index > 0;
+    if (watched) {
+      const total = Math.max(Number(series.total) || 0, series.episodes?.length || 0, record.knownTotal || 0);
+      progress[seriesId] = { episode: record.vid_index, total,
+        completed: total > 0 && Number.isInteger(record.completedEpisode) && record.completedEpisode >= total };
+    }
+    if (!series.forgotten && manualEpisodes(record).length) {
+      const { markedWatched, total } = seriesCompletion(series, record);
+      if (markedWatched) progress[seriesId] = { episode: watched ? record.vid_index : 0, total, completed: true };
+    }
+  }
+  return progress;
+}
+
 function setManualCompletion(series, record, watched) {
   const { yytvManualCompletedEpisodes: _manual, ...original } = record || {};
   const indices = seriesEpisodeIndices(series);
@@ -155,4 +176,4 @@ function adjacentSeason(rows, seriesId) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-module.exports = { adjacentSeason, didFinishEpisode, episodeCompletions, findVerifiedSeasons, normalizeDownloads, parseSeason, permittedDownloadActions, playbackEpisodes, seasonGroup, seriesCompletion, setManualCompletion };
+module.exports = { adjacentSeason, didFinishEpisode, episodeCompletions, findVerifiedSeasons, normalizeDownloads, parseSeason, permittedDownloadActions, playbackEpisodes, progressIndex, seasonGroup, seriesCompletion, setManualCompletion };

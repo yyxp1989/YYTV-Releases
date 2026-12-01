@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Hongguo } = require('../hongguo.cjs');
-const { adjacentSeason, findVerifiedSeasons, didFinishEpisode, episodeCompletions, parseSeason, normalizeDownloads, seriesCompletion, setManualCompletion } = require('../hongguo-playback.cjs');
+const { adjacentSeason, findVerifiedSeasons, didFinishEpisode, episodeCompletions, parseSeason, normalizeDownloads, progressIndex, seriesCompletion, setManualCompletion } = require('../hongguo-playback.cjs');
 
 const parse = value => {
   const title = String(value || '');
@@ -12,6 +12,32 @@ const entry = (series_id, series_title) => ({ series_id, series_title });
 
 const publicDetail = (series_id, series_title, series_group_id) => ({
   success: true, series_id, series_title, series_group_id,
+});
+
+test('the playback progress index preserves legacy, automatic, manual, and newly added episode states', () => {
+  const episodes = [1, 2].map(index => ({ vid_index: index }));
+  const series = [
+    { series_id: '131', episodes, total: 2 },
+    { series_id: '141', episodes },
+    { series_id: '151', episodes },
+    { series_id: '161', episodes, forgotten: true },
+    { series_id: '171', episodes: [...episodes, { vid_index: 3 }] },
+    { series_id: '181', episodes },
+  ];
+  const playback = {
+    '131': { vid_index: 2, watched: true, updatedAt: 1000, completedEpisode: 2 },
+    '141': { yytvManualCompletedEpisodes: [1, 2] },
+    '151': { vid_index: 1, currentTime: 32, updatedAt: 1000, knownTotal: 3 },
+    '161': { yytvManualCompletedEpisodes: [1, 2] },
+    '171': { vid_index: 2, watched: true, updatedAt: 1000, completedEpisode: 2, yytvManualCompletedEpisodes: [1, 2] },
+    '181': { vid_index: 1, watched: true },
+  };
+  assert.deepEqual(progressIndex(series, playback), {
+    '131': { episode: 2, total: 2, completed: true },
+    '141': { episode: 0, total: 2, completed: true },
+    '151': { episode: 1, total: 3, completed: false },
+    '171': { episode: 2, total: 3, completed: false },
+  });
 });
 
 test('verified related seasons share one request and retain partial results and failures for sixty seconds', async () => {

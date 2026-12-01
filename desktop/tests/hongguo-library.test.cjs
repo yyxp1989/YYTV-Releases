@@ -238,21 +238,13 @@ test('the host adapts catalog and native player calls without forwarding arbitra
   assert.throws(() => bridgeCheck(new Map()));
 });
 
-test('the short drama progress bridge returns existing upstream watch state by series ID', async () => {
+test('the short drama progress bridge only reads the lightweight progress index', async () => {
+  const index = { '131': { episode: 3, total: 8, completed: false } };
   const host = { invoke(channel) {
-    if (channel === 'yytv-manual-completion-index') return { 161: 6, 131: 8 };
-    assert.equal(channel, 'get-watch-history');
-    return { success: true, results: [
-      { series_id: '131', vid_index: 3, total: 8, completed: false },
-      { series_id: '141', vid_index: 12, total: 12, completed: true },
-      { series_id: '151', vid_index: 0, total: 20 },
-    ] };
+    assert.equal(channel, 'yytv-progress-index');
+    return index;
   } };
-  assert.deepEqual(await hongguoBridge(host, 'progress'), {
-    '131': { episode: 3, total: 8, completed: true },
-    '161': { episode: 0, total: 6, completed: true },
-    '141': { episode: 12, total: 12, completed: true },
-  });
+  assert.deepEqual(await hongguoBridge(host, 'progress'), index);
 });
 
 test('the autoplay playlist persists order and preferences and deduplicates concurrent changes', async t => {

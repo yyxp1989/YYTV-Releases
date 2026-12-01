@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 61;
+const ADAPTER_REVISION = 62;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -1423,6 +1423,8 @@ function adaptCachedHandoff(source) {
   const [selection, sourceIntent, episode] = matchRenderer(source, new RegExp(
     String.raw`([\w$]+\.current=\x60\$\{${series.replaceAll('$','\\$')}\}:\$\{${target.replaceAll('$','\\$')}\}\x60;)const ${seek.replaceAll('$','\\$')}=[^;]+?,${prefetched.replaceAll('$','\\$')}=[^;]+?\.vid===([\w$]+)\.vid[^;]+;`, 'g'));
   source = replace(source, selection, `let yytvChangingEpisode = false;
+  const yytvSwitchStarted = performance.now();
+  let yytvWaitForBufferMs = 0;
   const yytvTargetVid = ${episode}.vid;
   ${selection.slice(sourceIntent.length).replace('const ', 'let ')}
   yytvWaitingHandoff.current?.abort();
@@ -1432,7 +1434,9 @@ function adaptCachedHandoff(source) {
     const previous = ${loadedMedia}.current;
     const controller = new AbortController();
     yytvWaitingHandoff.current = controller;
+    const bufferStarted = performance.now();
     await yytvAwaitOpeningBuffer(yytvCandidate, controller.signal);
+    yytvWaitForBufferMs = performance.now() - bufferStarted;
     if (yytvWaitingHandoff.current !== controller) return;
     yytvWaitingHandoff.current = null;
     if (${loadedMedia}.current !== previous) return;
@@ -1442,6 +1446,9 @@ function adaptCachedHandoff(source) {
   ${sourceIntent}`);
   source = replace(source, begin, begin + `
     ${request}.yytvEpisodeHandoff = yytvChangingEpisode;
+    if (yytvChangingEpisode) ${request}.yytvTiming = {
+      started: yytvSwitchStarted, waitForBufferMs: yytvWaitForBufferMs, sourceStarted: performance.now(), episode: ${target},
+    };
   `);
 
   const [endedTeardown, oldCleanup, nextEpisode, oldRefresh] = matchRenderer(source,
@@ -1468,9 +1475,16 @@ function adaptCachedHandoff(source) {
     ${refreshStats}();if (!${embedded}) ${loadEpisodes}(`));
   const [activate] = matchRenderer(source, new RegExp(
     String.raw`\b${request.replaceAll('$','\\$')}\.streamId=${response.replaceAll('$','\\$')}\.streamId,${request.replaceAll('$','\\$')}\.codec=${response.replaceAll('$','\\$')}\.codec,${request.replaceAll('$','\\$')}\.prepared=!0`, 'g'));
-  source = replace(source, activate, `if (${prefetched} && yytvWarmRequest.current === ${prefetched}) {
+  source = replace(source, activate, `const yytvTiming = ${request}.yytvTiming;
+    if (yytvTiming) {
+      yytvTiming.sourceReady = performance.now();
+      yytvTiming.path = ${prefetched} && !yytvRetryPrepared ? "prepared" : "online";
+      yytvTiming.url = ${response}.url;
+    }
+    if (${prefetched} && yytvWarmRequest.current === ${prefetched}) {
       const standby = yytvStandbyFor(${prefetched}, ${response}.url, ${seek});
       if (standby) {
+        if (yytvTiming) yytvTiming.path = "warm";
         const current = ${activeVideo}.current;
         yytvPromotion.current = { video: standby, focus: standby.ownerDocument.activeElement === current };
         setYytvVideoSlot(slot => 1 - slot);
@@ -1557,6 +1571,26 @@ function adaptCachedHandoff(source) {
       ${active}.current.yytvEpisodeHandoff = false;
     }
   },onPlay:`);
+  const [playing, playingEvent] = matchRenderer(source,
+    /onPlaying:([\w$]+)=>\{[\w$]+\(\1\),[\w$]+\(\1\)\},onWaiting:/g);
+  source = replace(source, playing, playing.replace('},onWaiting:', `;
+    const video = ${playingEvent}.currentTarget;
+    const request = ${active}.current;
+    const timing = request?.yytvTiming;
+    if (timing && !timing.reported && timing.url === video.currentSrc && video.requestVideoFrameCallback) {
+      timing.reported = true;
+      video.requestVideoFrameCallback(() => {
+        if (${active}.current !== request || video.currentSrc !== timing.url) return;
+        const presented = performance.now();
+        void window.yytvPlayer.command("playback-timing", {
+          episode: timing.episode, path: timing.path, totalMs: Math.round(presented - timing.started),
+          waitForBufferMs: Math.round(timing.waitForBufferMs),
+          waitForSourceMs: Math.round(timing.sourceReady - timing.sourceStarted),
+          firstFrameMs: Math.round(presented - timing.sourceReady),
+        }).catch(() => {});
+      });
+    }
+  },onWaiting:`));
   const [onlineSelection, selectionCall] = matchRenderer(source, new RegExp(
     String.raw`(${startOnline.replaceAll('$','\$')}\([\w$]+,[\w$]+,!1,[\w$]+\));return(?=\}[\w$]+\.current=null;const [\w$]+=)`, 'g'));
   source = replace(source, onlineSelection, `return ${selectionCall}`);
@@ -2171,15 +2205,7 @@ ipcMain.handle('yytv-series-completion', (_event, seriesId, watched) => {
     return host.seriesCompletion(series, next);
   });
 });
-ipcMain.handle('yytv-manual-completion-index', () => {
-  const playback = store.getPlayback();
-  return Object.fromEntries(seriesRegistry.flatMap(series => {
-    const id = String(series.series_id);
-    if (series.forgotten || !playback[id]?.yytvManualCompletedEpisodes?.length) return [];
-    const { markedWatched, total } = host.seriesCompletion(series, playback[id]);
-    return markedWatched ? [[id, total]] : [];
-  }));
-});
+ipcMain.handle('yytv-progress-index', () => host.progressIndex(seriesRegistry, store.getPlayback()));
 ipcMain.handle('get-playback-position'`);
   source = replace(source, 'map[sid] = watchHistory.recordPlayback(map[sid], series, Number(vidIndex), Number(currentTime), Date.now(), metadata);',
     `const record = watchHistory.recordPlayback(map[sid], series, Number(vidIndex), Number(currentTime), Date.now(), metadata);

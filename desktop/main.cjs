@@ -671,6 +671,7 @@ else {
     hongguo = new Hongguo({
       bundled: path.join(hghubResources, 'hongguo'),
       directory: path.join(app.getPath('userData'), 'Hongguo'),
+      log,
       onReservationLogin: reason => {
         if (quitting) return;
         reservationLoginReason = reservationLoginReason === 'expired' ? reservationLoginReason : reason;
