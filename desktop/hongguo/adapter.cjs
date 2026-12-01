@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 58;
+const ADAPTER_REVISION = 60;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -1056,12 +1056,23 @@ function adaptAccountPlaybackRenderer(source) {
 }
 
 function adaptAccountProgressRenderer(source) {
-  const [save, media] = matchRenderer(source,
-    /window\.electronAPI\.savePlaybackPosition\(([\w$]+)\.seriesId,\1\.vidIndex,[\w$]+,\{duration:\1\.element\.duration,ended:[\w$]+\|\|\1\.element\.ended===!0\}\)/g);
-  return replace(source, save, save.slice(0, -2) + `,
+  const [save, media, seconds, ended] = matchRenderer(source,
+    /window\.electronAPI\.savePlaybackPosition\(([\w$]+)\.seriesId,\1\.vidIndex,([\w$]+),\{duration:\1\.element\.duration,ended:([\w$]+\|\|\1\.element\.ended===!0)\}\)\.catch\(\(\)=>\{\}\)/g);
+  // Native pause, ended and a player reset can all report the same completed position.
+  return replace(source, save, `(() => {
+    const ended = ${ended};
+    if (ended && ${media}.yytvFinishedWrite) return;
+    const write = window.electronAPI.savePlaybackPosition(${media}.seriesId, ${media}.vidIndex, ${seconds}, {
+      duration: ${media}.element.duration, ended,
       yytvWatchStart: !${media}.yytvWatchId,
       yytvWatchId: ${media}.yytvWatchId ||= crypto.randomUUID(),
-    })`);
+    });
+    ${media}.yytvFinishedWrite = ended ? write : null;
+    const releaseFailedWrite = () => {
+      if (${media}.yytvFinishedWrite === write) ${media}.yytvFinishedWrite = null;
+    };
+    void write.then(result => { if (!result?.success) releaseFailedWrite(); }, releaseFailedWrite);
+  })()`);
 }
 
 function adaptAutomaticQualityRenderer(source) {
@@ -1250,8 +1261,40 @@ function adaptCachedHandoff(source) {
     /const [\w$]+=([\w$]+)\.useRef\(""\),[\w$]+=\1\.useRef\(0\),[\w$]+=\1\.useRef\(null\),[\w$]+=\1\.useRef\(null\),([\w$]+)=\1\.useRef\(\[\]\),[\w$]+=\1\.useRef\(new Map\)/g);
   const embedded = 'document.documentElement.classList.contains("yytv-embedded-player")';
   source = replace(source, refs, `const yytvStandbyVideo=${react}.useRef(null), yytvWarmRequest=${react}.useRef(null),
-    yytvPromotion=${react}.useRef(null), yytvWaitingHandoff=${react}.useRef(null);
+    yytvPromotion=${react}.useRef(null), yytvWaitingHandoff=${react}.useRef(null), yytvAudioOutput=${react}.useRef(null);
   const [yytvVideoSlot,setYytvVideoSlot]=${react}.useState(0), [yytvWarmUrl,setYytvWarmUrl]=${react}.useState("");
+  const yytvConnectSlotAudio = video => {
+    if (!${embedded} || ${software} || typeof window.AudioContext !== "function" ||
+        !/^hongguo-(?:stream:\\/\\/play\\/|local:\\/\\/f\\/)/.test(video.currentSrc)) return;
+
+    let output = yytvAudioOutput.current;
+    if (!output) {
+      try {
+        output = { context: new window.AudioContext({ latencyHint: "interactive" }), slots: new WeakMap() };
+        yytvAudioOutput.current = output;
+      } catch { return; }
+    }
+    if (output.context.state !== "running") {
+      // Leave unconnected elements on native output until the shared sink can accept audio.
+      void output.context.resume().catch(() => {});
+      return;
+    }
+
+    // Keep one audio sink alive while the two native video elements alternate.
+    for (const slot of [video, yytvStandbyVideo.current]) {
+      if (!slot || output.slots.has(slot)) continue;
+      try {
+        const node = output.context.createMediaElementSource(slot);
+        node.connect(output.context.destination);
+        output.slots.set(slot, node);
+      } catch { /* Native audio remains available if the source cannot be attached. */ }
+    }
+  };
+  ${react}.useEffect(() => () => {
+    const output = yytvAudioOutput.current;
+    yytvAudioOutput.current = null;
+    if (output) void output.context.close().catch(() => {});
+  }, []);
   const yytvClearStandby = () => {
     if (!yytvWarmRequest.current) return;
     yytvWarmRequest.current = null;
@@ -1476,6 +1519,19 @@ function adaptCachedHandoff(source) {
     if (promoted.focus) current.focus({ preventScroll: true });
   }, [yytvVideoSlot, ${videoUrl}, ${canPlay}]);
   ${metadataDeclaration}`);
+
+  const [metadataReady, videoElement] = matchRenderer(source,
+    /([\w$]+)\.currentSrc&&\1\.currentSrc!==[\w$]+\)return;[\w$]+&&[\w$]+\(!1\),[\w$]+\.current=\{element:\1,seriesId:/g);
+  source = replace(source, metadataReady, metadataReady.replace(')return;', `)return;yytvConnectSlotAudio(${videoElement});`));
+
+  const [onPlay, playEvent] = matchRenderer(source,
+    /onPlay:([\w$]+)=>\{const [\w$]+=[\w$]+\.current;if\([^{}]+\)\{\1\.currentTarget\.pause\(\);return\}\}/g);
+  source = replace(source, onPlay, onPlay.slice(0,-1) + `
+    const output = yytvAudioOutput.current;
+    if (output?.slots.has(${playEvent}.currentTarget) && output.context.state !== "running") {
+      void output.context.resume().catch(() => {});
+    }
+  }`);
 
   const [update, prepareNext] = matchRenderer(source, /onTimeUpdate:([\w$]+),onPlay:/g);
   source = replace(source, update, `onTimeUpdate:event => {
@@ -2046,6 +2102,14 @@ function embed(source) {
     `      map[sid] = watchHistory.recordPlayback(map[sid], series, Number(vidIndex), Number(currentTime), Date.now(), metadata);
     });
     accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata);`);
+  source = replace(source,
+    '    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata);\n    return { success: true };',
+    `    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata);
+    const hasLaterPlayableEpisode = metadata?.ended === true && Array.isArray(series.episodes) && series.episodes.some(row => {
+      const index = Number(row?.vid_index);
+      return Number.isSafeInteger(index) && index > Number(vidIndex) && row.locked !== true;
+    });
+    return { success: true, hasLaterPlayableEpisode: hasLaterPlayableEpisode === true };`);
   source = replace(source, '  if (mergeTempCleanup) pending.push(mergeTempCleanup);',
     `  if (mergeTempCleanup) pending.push(mergeTempCleanup);
   const sync = accountController?.finishYYTVProgress();

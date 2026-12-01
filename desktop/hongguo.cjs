@@ -1126,7 +1126,9 @@ class Hongguo {
               if (changed || progress[1]?.ended === true) host.send({ kind: 'progress' });
               if (didFinishEpisode(Number(episode), Number(progress[0]), progress[1])) {
                 view.webContents.send('yytv:player-target', { id: String(seriesId), completedEpisode: Number(episode) });
-                void host.handleEpisodeCompletion(String(seriesId), Number(episode)).catch(() => {});
+                if (!result.hasLaterPlayableEpisode) {
+                  void host.handleEpisodeCompletion(String(seriesId), Number(episode)).catch(() => {});
+                }
               }
             }
             return result;
