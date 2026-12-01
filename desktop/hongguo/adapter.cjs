@@ -6,13 +6,14 @@ const { promisify } = require('node:util');
 const { Script } = require('node:vm');
 const { inspectZip } = require('../update-manifest.cjs');
 const { groups } = require('./rankings.json');
+const { createPlaybackHealthMonitor } = require('./playback-health.cjs');
 const { PROTOCOL } = require('../hongguo-bridge.cjs');
 
 const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 62;
+const ADAPTER_REVISION = 64;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -1277,6 +1278,10 @@ function adaptCachedHandoff(source) {
   const embedded = 'document.documentElement.classList.contains("yytv-embedded-player")';
   source = replace(source, refs, `const yytvStandbyVideo=${react}.useRef(null), yytvWarmRequest=${react}.useRef(null),
     yytvPromotion=${react}.useRef(null), yytvWaitingHandoff=${react}.useRef(null), yytvAudioOutput=${react}.useRef(null);
+  const yytvQualityHint = ${react}.useRef(null);
+  const yytvHealthRecovery = ${react}.useRef(null), yytvRestartCurrent = ${react}.useRef(null);
+  const yytvPrefers720 = (id, quality) => quality === "auto" &&
+    yytvQualityHint.current?.id === String(id) && yytvQualityHint.current.confirmed;
   const [yytvVideoSlot,setYytvVideoSlot]=${react}.useState(0), [yytvWarmUrl,setYytvWarmUrl]=${react}.useState("");
   const yytvConnectSlotAudio = video => {
     if (!${embedded} || ${software} || typeof window.AudioContext !== "function" ||
@@ -1358,6 +1363,8 @@ function adaptCachedHandoff(source) {
         current.ownerDocument.pictureInPictureElement === current ||
         !result?.streaming || typeof result.url !== "string" || !result.url.startsWith("hongguo-stream://play/") ||
         request.yytvWarmFailed || yytvWarmRequest.current === request) return;
+    if (result.yytvResolvedQuality === "1080p" && yytvPrefers720(request.seriesId, request.quality) &&
+        yytvRetryStandbyAt720(request)) return;
     yytvWarmRequest.current = request;
     setYytvWarmUrl(result.url);
   };
@@ -1392,12 +1399,20 @@ function adaptCachedHandoff(source) {
       ${response} = null;
     }
     const ${qualityIndex}=yytvRetryPrepared ? (${prefetched}.yytvWarmFailed ? ${request}.qualityIndex : ${requestedIndex})
-      : ${prefetched}&&${qualities}.length>1?${request}.qualityIndex+1:${requestedIndex};
+      : ${prefetched}&&${qualities}.length>1?${request}.qualityIndex+1:
+        (yytvChangingEpisode && !yytvForceSource && yytvPrefers720(${request}.yytvSeriesId, "auto") && ${qualities}[1] === "720p"
+          ? Math.max(${requestedIndex}, 1) : ${requestedIndex});
     ${qualityStart.slice(qualityStart.indexOf('for('))}`);
   const [foregroundPrepare, series, foregroundForce] = matchRenderer(source,
     /prepareOnlinePlay\(\{requestId:[\w$]+\.requestId,vid:[\w$]+\.vid,seriesId:([\w$]+),vidIndex:[\w$]+,quality:[\w$]+\[[\w$]+\],force:([\w$]+)\}\)/g);
   source = replace(source, foregroundPrepare, foregroundPrepare.replace(`,force:${foregroundForce}`,
     `,force:${foregroundForce}||yytvRetryPrepared,yytvAutoQuality:${qualities}.length>1`));
+  source = replace(source, 'const yytvRetryPrepared =', `const yytvForceSource = ${foregroundForce};
+    const yytvRetryPrepared =`);
+  source = replace(source, refs, `${react}.useEffect(() => {
+    if (yytvQualityHint.current?.id !== String(${series})) yytvQualityHint.current = null;
+  }, [${series}]);
+  ${refs}`);
 
   const [begin, seek, target] = matchRenderer(source, new RegExp(
     String.raw`\b${active.replaceAll('$','\\$')}\.current=\w+,[\w$]+\.current=([\w$]+),[\w$]+\(([\w$]+)\),[\w$]+\(null\);const [\w$]+=\(${prefetched.replaceAll('$','\\$')}==null\?void 0:${prefetched.replaceAll('$','\\$')}\.ready\)===!0;`, 'g'));
@@ -1446,6 +1461,8 @@ function adaptCachedHandoff(source) {
   ${sourceIntent}`);
   source = replace(source, begin, begin + `
     ${request}.yytvEpisodeHandoff = yytvChangingEpisode;
+    ${request}.yytvSeriesId = String(${series});
+    ${request}.yytvAutomaticQuality = ${qualities}.length > 1;
     if (yytvChangingEpisode) ${request}.yytvTiming = {
       started: yytvSwitchStarted, waitForBufferMs: yytvWaitForBufferMs, sourceStarted: performance.now(), episode: ${target},
     };
@@ -1476,6 +1493,8 @@ function adaptCachedHandoff(source) {
   const [activate] = matchRenderer(source, new RegExp(
     String.raw`\b${request.replaceAll('$','\\$')}\.streamId=${response.replaceAll('$','\\$')}\.streamId,${request.replaceAll('$','\\$')}\.codec=${response.replaceAll('$','\\$')}\.codec,${request.replaceAll('$','\\$')}\.prepared=!0`, 'g'));
   source = replace(source, activate, `const yytvTiming = ${request}.yytvTiming;
+    ${request}.yytvMediaUrl = ${response}.url;
+    ${request}.yytvMediaQuality = ${response}.yytvResolvedQuality || ${request}.playbackQuality;
     if (yytvTiming) {
       yytvTiming.sourceReady = performance.now();
       yytvTiming.path = ${prefetched} && !yytvRetryPrepared ? "prepared" : "online";
@@ -1522,14 +1541,56 @@ function adaptCachedHandoff(source) {
   const [, startOnline, position, loaded, autoplay] = matchRenderer(source, new RegExp(
     String.raw`([\w$]+)\(${selectedIndex.replaceAll('$','\\$')},([\w$]+)\(\),!0,([\w$]+)\.current\?!\3\.current\.element\.paused:([\w$]+)\.current,[\w$]+\),!0\)`, 'g'));
   source = replace(source, recovery, recovery.replace(`${retryFlag}.current=!${mediaEvent}.currentTarget.paused;`,
-    `if (yytvRecoverPrefetch(${mediaEvent}.currentTarget)) return;
+    `if (yytvRecoverFailedMedia(${mediaEvent}.currentTarget)) return;
     ${retryFlag}.current = ${loaded}.current?.played ? !${mediaEvent}.currentTarget.paused : ${autoplay}.current;
     `));
   const [metadataDeclaration] = matchRenderer(source, new RegExp(
     String.raw`const ${metadata.replaceAll('$','\\$')}=[\w$]+=>\{const [\w$]+=[\w$]+\.currentTarget;`, 'g'));
-  source = replace(source, metadataDeclaration, `const yytvRecoverPrefetch = video => {
+  source = replace(source, metadataDeclaration, `const yytvReject1080 = id => {
+    if (/^\\d+$/.test(id) && yytvQualityHint.current?.id !== id) yytvQualityHint.current = { id, confirmed: false };
+  };
+  const yytvConfirm720 = id => {
+    if (yytvQualityHint.current?.id === id) yytvQualityHint.current.confirmed = true;
+  };
+  const yytvRetryStandbyAt720 = job => {
+    if (job.quality !== "auto" || !/^\\d+$/.test(job.seriesId) || job.yytvTried720 ||
+        !${preparedJobs}.current.includes(job)) return false;
+    job.yytvTried720 = true;
+    const previous = job.yytvPreparedResult;
+    job.yytvPreparedResult = null;
+    job.ready = false;
+    job.yytvWarmFailed = false;
+    job.qualityIndex = 1;
+    job.playbackQuality = "720p";
+    if (yytvWarmRequest.current === job) yytvClearStandby();
+    job.promise = (async () => {
+      await window.electronAPI.releaseOnlinePlay({requestId: job.requestId, streamId: previous?.streamId}).catch(() => {});
+      if (!${preparedJobs}.current.includes(job) && ${active}.current !== job) return {success: false, cancelled: true};
+      const result = await window.electronAPI.prepareOnlinePlay({
+        requestId: job.requestId, vid: job.vid, seriesId: job.seriesId, vidIndex: job.vidIndex, quality: "720p",
+        prefetch: ${active}.current !== job, yytvNextPrefetch: job.yytvNextPrefetch,
+      }).catch(() => ({success: false}));
+      if (!${preparedJobs}.current.includes(job) && ${active}.current !== job) {
+        if (result?.streamId) void window.electronAPI.releaseOnlinePlay({streamId: result.streamId}).catch(() => {});
+        return {success: false, cancelled: true};
+      }
+      job.ready = result?.success === true;
+      job.yytvPreparedResult = job.ready ? result : null;
+      if (job.ready && job.yytvNextPrefetch && ${preparedJobs}.current.includes(job)) yytvWarmFor(job);
+      return result;
+    })();
+    return true;
+  };
+  const yytvRecoverFailedMedia = video => {
     const request = ${active}.current;
-    if (!request?.yytvUsingPrefetch || ![2, 3, 4].includes(video.error?.code)) return false;
+    const error = video.error?.code;
+    if (!request || video.currentSrc !== request.yytvMediaUrl || ![2, 3, 4].includes(error)) return false;
+    if (error === 3 && request.yytvAutomaticQuality && request.yytvMediaQuality === "1080p" && request.qualityIndex === 0) {
+      yytvReject1080(request.yytvSeriesId);
+      ${startOnline}(${selectedIndex}, ${position}(), true, ${autoplay}.current, 1);
+      return true;
+    }
+    if (!request.yytvUsingPrefetch) return false;
     request.yytvUsingPrefetch = false;
     ${startOnline}(${selectedIndex}, ${position}(), true, ${autoplay}.current, request.qualityIndex ?? 0);
     return true;
@@ -1540,13 +1601,57 @@ function adaptCachedHandoff(source) {
     yytvPromotion.current = null;
     const current = ${activeVideo}.current;
     if (!${canPlay} || current !== promoted.video || current.getAttribute("src") !== ${videoUrl}) return;
-    if (current.error && yytvRecoverPrefetch(current)) return;
+    if (current.error && yytvRecoverFailedMedia(current)) return;
     current.volume = ${volume}.current;
     current.muted = ${muted}.current;
     if (current.readyState >= 1 && current.currentSrc === ${videoUrl}) ${metadata}({ currentTarget: current });
     if (current.currentSrc === ${videoUrl} && current.readyState >= 3 && current.videoWidth && !current.seeking) ${setHolding}(false);
     if (promoted.focus) current.focus({ preventScroll: true });
   }, [yytvVideoSlot, ${videoUrl}, ${canPlay}]);
+  ${react}.useLayoutEffect(() => {
+    yytvRestartCurrent.current = qualityIndex => ${startOnline}(${selectedIndex}, ${position}(), true, true, qualityIndex);
+  }, [${startOnline}, ${selectedIndex}, ${position}]);
+  ${react}.useEffect(() => {
+    const current = ${active}.current;
+    const video = ${activeVideo}.current;
+    if (!${embedded} || ${software} || !${canPlay} || !video || !${videoUrl}.startsWith("hongguo-stream://play/") ||
+        current?.yytvMediaUrl !== ${videoUrl}) return;
+    const key = current.yytvSeriesId + ":" + current.vid;
+    if (yytvHealthRecovery.current?.key !== key) yytvHealthRecovery.current = { key, reconnect: false, downgraded: false };
+    const recovery = yytvHealthRecovery.current;
+    const inspect = (${createPlaybackHealthMonitor.toString()})();
+    const reset = () => inspect();
+    const events = ["pause", "seeking", "ratechange"];
+    for (const event of events) video.addEventListener(event, reset);
+    const timer = window.setInterval(() => {
+      const media = ${loaded}.current;
+      const owner = video.ownerDocument;
+      if (${active}.current !== current || ${activeVideo}.current !== video || video.currentSrc !== ${videoUrl} ||
+          media?.element !== video || media.version !== ${mediaVersion}.current || !media.played ||
+          !${autoplay}.current || video.paused || video.seeking || video.ended || video.error ||
+          video.duration - video.currentTime < 0.5 || navigator.onLine === false ||
+          (owner.hidden && owner.pictureInPictureElement !== video)) return reset();
+      const canDowngrade = current.yytvAutomaticQuality && current.yytvMediaQuality === "1080p" &&
+        current.qualityIndex === 0 && !recovery.downgraded;
+      const counters = video.getVideoPlaybackQuality?.();
+      const reason = inspect({ now: performance.now(), time: video.currentTime, rate: video.playbackRate,
+        frames: counters?.totalVideoFrames, dropped: counters?.droppedVideoFrames, canDowngrade });
+      if (!reason) return;
+      reset();
+      if (canDowngrade && reason !== "stalled") {
+        recovery.downgraded = true;
+        void yytvRestartCurrent.current(1);
+        return;
+      }
+      if (recovery.reconnect || reason === "dropped") return;
+      recovery.reconnect = true;
+      void yytvRestartCurrent.current(current.qualityIndex ?? 0);
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+      for (const event of events) video.removeEventListener(event, reset);
+    };
+  }, [yytvVideoSlot, ${videoUrl}, ${canPlay}, ${software}]);
   ${metadataDeclaration}`);
 
   const [metadataReady, videoElement] = matchRenderer(source,
@@ -1573,9 +1678,13 @@ function adaptCachedHandoff(source) {
   },onPlay:`);
   const [playing, playingEvent] = matchRenderer(source,
     /onPlaying:([\w$]+)=>\{[\w$]+\(\1\),[\w$]+\(\1\)\},onWaiting:/g);
-  source = replace(source, playing, playing.replace('},onWaiting:', `;
+  const [playingStart, playingEnd] = playing.split('{');
+  source = replace(source, playing, `${playingStart}{
     const video = ${playingEvent}.currentTarget;
     const request = ${active}.current;
+    if (request?.yytvAutomaticQuality && request.playbackQuality === "720p" && video === ${activeVideo}.current &&
+        video.currentSrc === ${videoUrl}) yytvConfirm720(request.yytvSeriesId);
+    ${playingEnd.slice(0, -'},onWaiting:'.length)};
     const timing = request?.yytvTiming;
     if (timing && !timing.reported && timing.url === video.currentSrc && video.requestVideoFrameCallback) {
       timing.reported = true;
@@ -1590,7 +1699,7 @@ function adaptCachedHandoff(source) {
         }).catch(() => {});
       });
     }
-  },onWaiting:`));
+  },onWaiting:`);
   const [onlineSelection, selectionCall] = matchRenderer(source, new RegExp(
     String.raw`(${startOnline.replaceAll('$','\$')}\([\w$]+,[\w$]+,!1,[\w$]+\));return(?=\}[\w$]+\.current=null;const [\w$]+=)`, 'g'));
   source = replace(source, onlineSelection, `return ${selectionCall}`);
@@ -1603,9 +1712,19 @@ function adaptCachedHandoff(source) {
         preload: yytvWarmUrl ? "auto" : "none", muted: true, disablePictureInPicture: true,
         tabIndex: -1, "aria-hidden": true, className: "yy-short-standby-video",
         style: { position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0, pointerEvents: "none" },
+        onCanPlay: event => {
+          const target = event.currentTarget, job = yytvWarmRequest.current;
+          if (job?.quality === "auto" && target === yytvStandbyVideo.current && target.currentSrc === job.yytvPreparedResult?.url &&
+              job.yytvPreparedResult.yytvResolvedQuality === "720p") yytvConfirm720(String(job.seriesId));
+        },
         onError: event => {
           const target = event.currentTarget, request = yytvWarmRequest.current;
           if (request && target === yytvStandbyVideo.current && target.src === request.yytvPreparedResult?.url) {
+            if (target.error?.code === 3 && request.yytvPreparedResult.yytvResolvedQuality === "1080p" &&
+                request.quality === "auto") {
+              yytvReject1080(String(request.seriesId));
+              if (yytvRetryStandbyAt720(request)) return;
+            }
             request.yytvWarmFailed = true;
             yytvClearStandby();
           }
@@ -1728,6 +1847,10 @@ function adaptPlayerRenderer(source) {
   source = adaptPlaybackErrorActions(source, embedded);
   const [prefetch, prefetchJob, prefetchQualities] = matchRenderer(source,
     /prepareOnlinePlay\(\{requestId:([\w$]+)\.requestId,vid:\1\.vid,seriesId:\1\.seriesId,vidIndex:\1\.vidIndex,quality:([\w$]+)\[[\w$]+\],prefetch:[\w$]+\.current!==\1\}\)/g);
+  const [prefetchLoop, counter] = matchRenderer(source, new RegExp(
+    String.raw`let [\w$]+;for\(let ([\w$]+)=0;\1<${prefetchQualities.replaceAll('$', '\\$')}\.length;\1\+\+\)\{if\([\w$]+\.current\|\|![\w$]+\.current\.includes\(${prefetchJob.replaceAll('$', '\\$')}\)`, 'g'));
+  source = replace(source, prefetchLoop, prefetchLoop.replace(`let ${counter}=0;`,
+    `let ${counter}=yytvPrefers720(${prefetchJob}.seriesId,${prefetchJob}.quality) && ${prefetchQualities}[1] === "720p" ? 1 : 0;`));
   source = replace(source, prefetch, prefetch.slice(0, -2) + `,yytvAutoQuality:${prefetchQualities}.length>1,yytvNextPrefetch:${prefetchJob}.yytvNextPrefetch})`);
   const [skip, episode, targets, , retained, item, matchKey] = matchRenderer(source,
     /for\(const ([\w$]+) of ([\w$]+)\)\{const ([\w$]+)=[\w$]+\([\w$]+,\1\.vid,[\w$]+\);if\(([\w$]+)\.some\(([\w$]+)=>([\w$]+\(\5\.seriesId,\5\.vid,\5\.quality\)===\3)\)\)continue;/g);
@@ -1735,11 +1858,11 @@ function adaptPlayerRenderer(source) {
     const yytvRetainedPrefetch=${retained}.find(${item}=>${matchKey});
     const yytvNextPrefetch=${episode}===${targets}[0];
     if(yytvRetainedPrefetch){
-      if (yytvNextPrefetch) yytvWarmFor(yytvRetainedPrefetch);
       if(yytvRetainedPrefetch.yytvNextPrefetch!==yytvNextPrefetch){
         yytvRetainedPrefetch.yytvNextPrefetch=yytvNextPrefetch;
         window.electronAPI.promoteOnlinePlay({requestId:yytvRetainedPrefetch.requestId,yytvNextPrefetch}).catch(()=>{});
       }
+      if (yytvNextPrefetch) yytvWarmFor(yytvRetainedPrefetch);
       continue;
     }`);
   const [newPrefetch] = matchRenderer(source, new RegExp(String.raw`const ${prefetchJob.replaceAll('$', '\$')}=\{requestId:crypto.randomUUID\(\),vid:[\w$]+\.vid,seriesId:[\w$]+,vidIndex:[\w$]+\.vid_index,quality:[\w$]+,ready:!1\}`, 'g'));

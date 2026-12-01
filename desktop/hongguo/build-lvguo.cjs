@@ -3,8 +3,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 
-const revision = 'b6a23b0757f5fe77a451a5925133aeba0f00e45a';
-const sha256 = 'b50272066858db812ee83e7832be33788adbcb9a5d7bc6b91a23c6d3af423b4d';
+const revision = '040333b176a60f9703972c4e2295963b54d5a31c';
+const sha256 = 'bdb7f0c351328559647e6d6ee56e213e9ab538be6262374d220eb01c7357e982';
 const url = `https://codeload.github.com/Amor5207/lvguo-core/tar.gz/${revision}`;
 const root = path.resolve(__dirname, '../..');
 const work = path.join(root, '.desktop/lvguo-core-build');
