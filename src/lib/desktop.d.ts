@@ -3,7 +3,7 @@ import type { LanServerOptions, LanServerStatus } from './lan-server';
 import type { AppUpdateStatus } from './app-update';
 import type { FollowNotice } from './follow-notifications';
 import type { ProfileCleanupItem, ProfileCleanupGroup, ProfileCleanupResult } from './profile-cleanup';
-import type { HongguoBounds, HongguoBridge, HongguoCacheKind, HongguoCacheSummary, HongguoDownload, HongguoDownloadAction, HongguoDownloadPrefs, HongguoDownloadPrefsAction, HongguoEvent, HongguoHistoryEntry, HongguoLoginReason, HongguoReservations } from './hongguo';
+import type { HongguoBounds, HongguoBridge, HongguoCacheKind, HongguoCacheSummary, HongguoCard, HongguoDownload, HongguoDownloadAction, HongguoDownloadPrefs, HongguoDownloadPrefsAction, HongguoEvent, HongguoHistoryEntry, HongguoLoginReason, HongguoReservations } from './hongguo';
 
 declare global {
   interface Window {
@@ -15,6 +15,7 @@ declare global {
       shortDramaLoginPrompt(dismissed?: boolean): Promise<HongguoLoginReason | null>;
       onShortDramaLoginRequired(callback: (reason: HongguoLoginReason) => void): () => void;
       shortDramaHistory(): Promise<HongguoHistoryEntry[]>;
+      shortDramaWatched(): Promise<HongguoCard[]>;
       shortDramaCache(kind?: HongguoCacheKind): Promise<HongguoCacheSummary>;
       shortDramaDownloads(action?: HongguoDownloadAction, taskId?: string): Promise<HongguoDownload[]>;
       shortDramaDownloadActivity(): Promise<number>;

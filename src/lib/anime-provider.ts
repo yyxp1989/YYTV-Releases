@@ -1,4 +1,5 @@
 import { load } from 'cheerio';
+import { plainSynopsis } from './synopsis';
 import { fetchUpstream, getCache, setCache } from './fetch-utils';
 import { animeAdapter, isAnimeEpisodeReference } from './source-policy';
 import { checkUpstreamAllowed } from './ssrf';
@@ -95,7 +96,7 @@ export function parseTwoKDetail(html: string, source: SourceConfig, id: string):
   const info = $('.module-info-item').map((_, el) => $(el).text().trim()).get(), remarks = info.find(value => /^备注[：:]/.test(value))?.replace(/^备注[：:]\s*/, '');
   const total = remarks?.match(/^(?:全)?(\d+)\s*集(?:全|完结)?$/)?.[1];
   const tags = $('.module-info-tag').text();
-  return { episodes, episodeLabels, videoInfo: { ...sourceFields(source), title, year: tags.match(/(?:19|20)\d{2}/)?.[0], cover: artworkUrl($('.module-info-poster img').attr('data-original') || $('.module-info-poster img').attr('src'), TWO_K), desc: $('.module-info-introduction-content').text().trim() || info[0], remarks, totalEpisodes: positive(total), isEnd: !!total && /全|完结/.test(remarks || '') } };
+  return { episodes, episodeLabels, videoInfo: { ...sourceFields(source), title, year: tags.match(/(?:19|20)\d{2}/)?.[0], cover: artworkUrl($('.module-info-poster img').attr('data-original') || $('.module-info-poster img').attr('src'), TWO_K), desc: plainSynopsis($('.module-info-introduction-content').html()) || plainSynopsis(info[0]), remarks, totalEpisodes: positive(total), isEnd: !!total && /全|完结/.test(remarks || '') } };
 }
 export function readTwoKPlayer(html: string): Row {
   const $ = load(html), script = $('script:not([src])').map((_, el) => $(el).text()).get().find(value => /\bvar\s+player_\w+\s*=/.test(value));

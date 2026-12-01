@@ -1,13 +1,14 @@
 import type { HistoryEntry, ProgressEntry } from './db';
 import { followId, type FollowEntry, type FollowProgress } from './following';
 import { artworkUrl } from './artwork-url';
+import type { ManualWatch } from './manual-watched';
 
 export const SYNC_TABLES = ['history', 'progress', 'follows'] as const;
 export type SyncTable = typeof SYNC_TABLES[number];
 export interface SharedEntries { history: HistoryEntry; progress: ProgressEntry; follows: FollowEntry }
 export interface SyncField { id: string; at: number; value?: unknown; deleted?: boolean }
 export interface SyncOperation { seq?: number; id: string; entity: string; table: SyncTable; key: string; kind: 'put' | 'patch' | 'seed' | 'delete' | 'clear'; base: number; at: number; fields: Record<string, SyncField>; blocked?: string }
-export interface SyncMeta { key: string; clientId: string; cursor: number; serverId?: string; bootstrapped?: boolean; removals?: Record<string, { table: SyncTable; key: string; at: number }>; clears?: Partial<Record<SyncTable, number>>; shortDramaHistoryDismissals?: Record<string, number> }
+export interface SyncMeta { key: string; clientId: string; cursor: number; serverId?: string; bootstrapped?: boolean; removals?: Record<string, { table: SyncTable; key: string; at: number }>; clears?: Partial<Record<SyncTable, number>>; shortDramaHistoryDismissals?: Record<string, number>; manualWatched?: ManualWatch[] }
 export interface SyncRequest { clientId: string; serverId?: string; cursor: number; sentAt: number; operations: SyncOperation[]; protocol?: 2 }
 export interface SyncDocument { table: SyncTable; key: string; revision: number; deleted: boolean; value?: Record<string, unknown> }
 export interface SyncResponse { serverId: string; cursor: number; serverTime: number; acknowledged: number[]; documents: SyncDocument[]; reset?: boolean }

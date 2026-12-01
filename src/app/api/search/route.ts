@@ -115,7 +115,8 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
         signal.throwIfAborted();
         // Leave room for one retry inside the existing per-source deadline.
         const first = await fetchPage(1, Math.min(4500, Math.max(1, expiresAt - Date.now())));
-        if (attempt || parseSearchList(first, source).length || expiresAt - Date.now() < 500) return first;
+        const list = parseSearchList(first, source);
+        if (attempt || list.length || expiresAt - Date.now() < 500) return { first, list };
       } catch (error) {
         signal.throwIfAborted();
         // Access denied, missing endpoints and other permanent client errors need intervention.
@@ -128,8 +129,7 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
 
   const run = async (): Promise<SourceSearchOutcome> => {
     if (animeAdapter(source)) return { sourceKey: source.key, ok: true, list: await searchAnimeSource(source, wd, signal) };
-    const first = await firstPage();
-    const list = parseSearchList(first, source);
+    const { first, list } = await firstPage();
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
     const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, SEARCH_MAX_PAGES);
@@ -211,7 +211,15 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
 async function collectOutcomes(sources: SourceConfig[], wd: string, filterAdult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void): Promise<SourceSearchOutcome[]> {
   const preferred = !includeBackups ? sources.filter(source => source.preferred === true) : [];
   const first = preferred.length ? preferred : sources, outcomes: SourceSearchOutcome[] = [];
-  const run = async (batch: SourceConfig[]) => { await Promise.all(batch.map(async source => { const outcome = await searchSource(source, wd, requestSignal); outcomes.push(outcome); onSource?.(outcome); })); };
+  const run = async (batch: SourceConfig[]) => {
+    if (requestSignal.aborted) return;
+    await Promise.all(batch.map(async source => {
+      const outcome = await searchSource(source, wd, requestSignal);
+      if (requestSignal.aborted) return;
+      outcomes.push(outcome);
+      onSource?.(outcome);
+    }));
+  };
   await run(first);
   if (!requestSignal.aborted && preferred.length && !aggregateOutcomes(outcomes, wd, filterAdult).list.length) await run(sources.filter(source => source.preferred !== true));
   return outcomes;
@@ -263,36 +271,40 @@ export async function POST(req: Request) {
   if (!isStream) {
     const outcomes = await collectOutcomes(sources, wd, filterAdult, req.signal, includeBackups);
     const payload = aggregateOutcomes(outcomes, wd, filterAdult);
-    if (payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
+    if (!req.signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
   }
 
   const encoder = new TextEncoder();
+  const disconnect = new AbortController();
+  const signal = AbortSignal.any([req.signal, disconnect.signal]);
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let closed = false;
       const send = (event: SearchStreamEvent) => {
-        if (closed) return;
+        if (closed || signal.aborted) return;
         try {
           controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
         } catch {
           closed = true; // 客户端已断开
+          disconnect.abort();
         }
       };
 
-      const outcomes = await collectOutcomes(sources, wd, filterAdult, req.signal, includeBackups, outcome => {
+      const outcomes = await collectOutcomes(sources, wd, filterAdult, signal, includeBackups, outcome => {
         const { list } = aggregateOutcomes([outcome], wd, filterAdult);
         send({ type: 'source', ...outcome, list });
       });
 
       const payload = aggregateOutcomes(outcomes, wd, filterAdult);
-      if (payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
+      if (!signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
       send({ type: 'done', list: payload.list, failures: payload.failures });
       closed = true;
       try {
         controller.close();
       } catch { /* 已断开 */ }
     },
+    cancel() { disconnect.abort(); },
   });
 
   return new Response(stream, {

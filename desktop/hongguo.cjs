@@ -5,7 +5,7 @@ const { EventEmitter } = require('node:events');
 const { pathToFileURL } = require('node:url');
 const { parseVersion } = require('./update-manifest.cjs');
 const { HongguoLibrary, POLL_MS, dramaCard, id } = require('./hongguo-library.cjs');
-const { readLocalShortDramaHistory } = require('./hongguo-history.cjs');
+const { readLocalShortDramaHistory, readLocalShortDramaWatched } = require('./hongguo-history.cjs');
 const { originalNovel } = require('./hongguo-original-novel.cjs');
 const { PROTOCOL, bridgeCheck, hongguoBridge } = require('./hongguo-bridge.cjs');
 const { createOnlineCacheCleanup, findPlaybackCache, manageCompatCache, manageOnlineCache } = require('./hongguo-cache.cjs');
@@ -280,6 +280,10 @@ class Hongguo {
 
   localHistory() {
     return readLocalShortDramaHistory(this.data);
+  }
+
+  localWatched() {
+    return readLocalShortDramaWatched(this.data);
   }
 
   historyEpisodeTotal(seriesId) {

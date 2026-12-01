@@ -91,6 +91,15 @@ describe('extractM3u8FromText', () => {
 });
 
 describe('parseDetail', () => {
+  it('renders escaped and ordinary synopsis markup as plain paragraphs', () => {
+    const vod = {
+      vod_id: 17, vod_name: '人物故事',
+      vod_content: '&lt;p&gt;第一段 &amp; 第二句&lt;/p&gt;<p>下一段<br>结束。</p><script>ignored()</script>',
+    };
+    const data = { list: [vod] };
+    expect(parseSearchList(data, source)[0].desc).toBe('第一段 & 第二句\n下一段\n结束。');
+    expect(parseDetail(data, source).videoInfo.desc).toBe('第一段 & 第二句\n下一段\n结束。');
+  });
   it('解析详情并提取分集', () => {
     const data = {
       list: [{
@@ -125,7 +134,7 @@ describe('parseDetailPageHtml', () => {
     const detail = parseDetailPageHtml(html, source);
     expect(detail.episodes).toEqual(['https://cdn/ep1.m3u8', 'https://cdn/ep2.m3u8']);
     expect(detail.videoInfo.title).toBe('庆余年');
-    expect(detail.videoInfo.desc).toBe('简介 内容');
+    expect(detail.videoInfo.desc).toBe('简介内容');
   });
 
   it('非凡影视特征路径兜底', () => {

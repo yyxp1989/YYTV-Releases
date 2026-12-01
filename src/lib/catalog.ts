@@ -1,4 +1,3 @@
-import { normalizeTitle } from './cms-parser';
 import { inferGroupRemarks } from './remarks';
 import type { SearchResultItem } from './types';
 
@@ -10,6 +9,11 @@ export interface AggregatedGroup {
   pic?: string;
   remarks?: string;
   items: SearchResultItem[];
+}
+
+/** 归一化标题和关键词，忽略大小写、空白与标点差异。 */
+export function normalizeTitle(s: string): string {
+  return s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 }
 
 export const titleIdentity = (name: string) => normalizeTitle(name.normalize('NFKC'));

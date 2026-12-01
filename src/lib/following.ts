@@ -24,9 +24,9 @@ export function inferFollowKind(typeName?: string): FollowKind {
   return /剧(?:$|[\s/,，、])|连续|电视/.test(type) ? 'tv' : 'unknown';
 }
 export const isPreviewLabel = (label: string) => /预告|先导|片花|宣传|(?:\bPV\s*\d*\b)|trailer|teaser/i.test(label);
-const isExtra = (label: string) => /花絮|特辑|彩蛋|解说|访谈|幕后/.test(label);
+export const isExtraLabel = (label: string) => /花絮|特辑|彩蛋|解说|访谈|幕后/.test(label);
 export function followEpisodeNumber(label: string): number | undefined {
-  if (isPreviewLabel(label) || isExtra(label) || /全集|\d+\s*[-~至]\s*\d+/.test(label)) return undefined;
+  if (isPreviewLabel(label) || isExtraLabel(label) || /全集|\d+\s*[-~至]\s*\d+/.test(label)) return undefined;
   const text = label.normalize('NFKC').trim();
   const number = text.match(/^(?:第\s*|EP\s*)?0*(\d{1,4})(?:\s*(?:集|话|期)|\s*$)/i);
   if (number && +number[1] > 0) return +number[1];
@@ -55,7 +55,7 @@ export function availabilityFromDetail(detail: VideoDetail, candidate: SearchRes
     const completed = detail.videoInfo.isEnd || candidate.isEnd || !!totalMatch || (!/未完结|尚未完结|未完待续|尚未结束/.test(normalized) && /已完结|完结|大结局|全集(?:$|[\s,，])/.test(normalized));
     return { ...base, state: 'episodes', latestEpisode: latest.number, latestLabel: latest.label, episodeCount: new Set(numbered.map((entry) => entry.number)).size, ...(total && total >= latest.number! ? { totalEpisodes: total, totalSource: 'source' as const } : {}), ...(completed && (!total || latest.number! >= total) ? { completed: true } : {}) };
   }
-  const formal = labels.filter((label) => label && !isPreviewLabel(label) && !isExtra(label));
+  const formal = labels.filter((label) => label && !isPreviewLabel(label) && !isExtraLabel(label));
   if (previewTitle || (isPreviewLabel(remarks) && !(previewLabels.length && formal.length)) || (previewLabels.length && !formal.length)) return { ...base, state: 'pv', previewLabels: previewLabels.length ? previewLabels : ['PV / 预告'] };
   if (formal.length && (kind === 'movie' || /正片|HD|BD|1080|2160|高清|蓝光|国语|中字|抢先|TC/i.test(formal.join(' ')))) return { ...base, state: 'feature', latestLabel: formal[0], episodeCount: 1 };
   return { ...base, state: 'unknown' };

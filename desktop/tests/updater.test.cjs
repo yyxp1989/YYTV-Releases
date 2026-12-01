@@ -193,9 +193,9 @@ test('archive inspection rejects path traversal and symlink escapes before extra
   await fs.writeFile(file, zip([['YYTV.app/'], ['YYTV.app/Contents/'], ['YYTV.app/Contents/link', 'safe', true]])); assert.equal((await inspectZip(file)).count, 3);
 });
 
-test('software checks poll every three hours and a wake-up only checks when overdue; manual checks remain immediate', async t => {
+test('software checks start after 1.5 seconds, poll every two hours, and check on wake only when due', async t => {
   const { UPDATE_CHECK_INTERVAL_MS } = require('../updater.cjs');
-  assert.equal(UPDATE_CHECK_INTERVAL_MS, 3 * 60 * 60 * 1000);
+  assert.equal(UPDATE_CHECK_INTERVAL_MS, 2 * 60 * 60 * 1000);
   const { updater } = await setup(t, async () => Response.json({}));
   let calls = 0; updater.check = async () => { calls++; updater.state.checkedAt = Date.now(); return updater.snapshot(); };
   updater.start(); t.after(() => updater.stop());

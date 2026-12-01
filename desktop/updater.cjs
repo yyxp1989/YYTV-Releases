@@ -124,7 +124,7 @@ async function atomicJSON(file, value) {
 }
 
 const UPDATE_STARTUP_DELAY_MS = 1_500;
-const UPDATE_CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
 class Updater {
   constructor({ version, appPath, userData, cacheRoot, helperPath, packaged = true, notify = () => {}, prepare, quit, log = () => {}, fetchImpl = fetch, validate = validateBundle, trustConfig = trust }) {
     Object.assign(this, { version, appPath, userData, cacheRoot, helperPath, packaged, notify, prepare, quit, log, fetchImpl, validate, trustConfig });

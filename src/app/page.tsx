@@ -263,7 +263,6 @@ function HomeContent() {
         {!urlQuery && (
           <RecommendSection kind={catalogKind} onKindChange={changeCatalogKind}
             onPick={(title, metadata) => {
-              if (!sourcesForKind(enabledSources, metadata?.kind || catalogKind).length) { toast('请先添加并勾选点播源', 'warning'); return; }
               setDetailSelection(null);
               setRecommendationTitle(title); setRecommendation(metadata || null);
             }}
@@ -274,7 +273,7 @@ function HomeContent() {
 
       <SiteFooter />
 
-      <DetailModal navigationKey={searchParams.toString()} key={recommendationTitle || (detailSelection ? `${detailSelection.item.sourceKey}:${detailSelection.item.vodId}` : 'closed')} item={detailSelection?.item || null} candidates={detailSelection?.candidates} automatic={!detailSelection?.manual} recommendation={recommendation || undefined} lookupTitle={recommendationTitle || undefined} sources={detailSources} onClose={() => { setDetailSelection(null); setRecommendationTitle(''); }} />
+      <DetailModal navigationKey={searchParams.toString()} key={recommendationTitle || (detailSelection ? `${detailSelection.item.sourceKey}:${detailSelection.item.vodId}` : 'closed')} item={detailSelection?.item || null} candidates={detailSelection?.candidates} automatic={!detailSelection?.manual} recommendation={recommendation || undefined} catalogKind={knownMediaKind(catalogKind)} lookupTitle={recommendationTitle || undefined} sources={detailSources} onClose={() => { setDetailSelection(null); setRecommendationTitle(''); }} />
     </div>
   );
 }

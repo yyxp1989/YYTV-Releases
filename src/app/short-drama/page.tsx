@@ -7,7 +7,7 @@ import { Header } from '@/components/header';
 import { HongguoReservationDate } from '@/components/hongguo-reservation-date';
 import { DramaOriginalNovel } from '@/components/books/drama-original-novel';
 import {
-  RESUME_SHORT_DRAMA_HISTORY, hongguoCoverUrl, hongguoProgressBadge, hongguoRankGroups, hongguoRankLabels, hongguoReservationDate,
+  OPEN_SHORT_DRAMA_DETAIL, RESUME_SHORT_DRAMA_HISTORY, hongguoCoverUrl, hongguoProgressBadge, hongguoRankGroups, hongguoRankLabels, hongguoReservationDate,
   type HongguoCard, type HongguoCatalogGenre, type HongguoDetail, type HongguoRankBoard, type HongguoRankGroup,
   type HongguoList, type HongguoMetadata, type HongguoPlayerInfo, type HongguoPlaybackPrefs, type HongguoPlaylist, type HongguoRecommendations,
   type HongguoProgressIndex, type HongguoSeasonReservation,
@@ -521,6 +521,7 @@ export default function ShortDramaPage() {
 
   useEffect(() => {
     openLinkedDetail.current = seriesId => {
+      if (mode === 'player') void window.libreTVDesktop!.hongguoBridge('back', undefined).catch(() => {});
       void openCard({ id: seriesId, seriesId, title: '短剧详情', cover: '', description: '', total: 0 }, false);
     };
     resumeHistory.current = async seriesId => {
@@ -552,6 +553,10 @@ export default function ShortDramaPage() {
       event.preventDefault();
       void resumeHistory.current?.(seriesId);
     };
+    const onDetail = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail;
+      if (typeof id === 'string' && isShortDramaSeriesId(id)) openLinkedDetail.current?.(id);
+    };
     const url = new URL(location.href);
     const seriesId = url.searchParams.get('resume');
     if (seriesId) {
@@ -563,7 +568,11 @@ export default function ShortDramaPage() {
       if (isShortDramaSeriesId(linkedId)) openLinkedDetail.current?.(linkedId);
     }
     window.addEventListener(RESUME_SHORT_DRAMA_HISTORY, onResume);
-    return () => window.removeEventListener(RESUME_SHORT_DRAMA_HISTORY, onResume);
+    window.addEventListener(OPEN_SHORT_DRAMA_DETAIL, onDetail);
+    return () => {
+      window.removeEventListener(RESUME_SHORT_DRAMA_HISTORY, onResume);
+      window.removeEventListener(OPEN_SHORT_DRAMA_DETAIL, onDetail);
+    };
   }, [ready]);
 
   const nextFeed = async () => {

@@ -25,6 +25,7 @@ export type HongguoCard = {
 };
 export type HongguoHistoryEntry = HongguoCard & { episode: number; seconds: number; timestamp: number };
 export const RESUME_SHORT_DRAMA_HISTORY = 'yytv:resume-short-drama-history';
+export const OPEN_SHORT_DRAMA_DETAIL = 'yytv:open-short-drama-detail';
 
 const reservationCalendar = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',

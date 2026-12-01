@@ -322,6 +322,11 @@ function configureSession() {
     if (quitting || profileRelocating) throw new Error('短剧观看记录暂不可用');
     return hongguo.localHistory();
   });
+  ipcMain.handle('libretv:short-drama-watched', event => {
+    assertTrusted(event);
+    if (quitting || profileRelocating) throw new Error('短剧观看状态暂不可用');
+    return hongguo.localWatched();
+  });
   ipcMain.handle('libretv:short-drama-cache', (event, kind) => {
     assertTrusted(event);
     if (quitting || profileRelocating || (kind !== undefined && !['online', 'compat'].includes(kind))) {

@@ -4,14 +4,16 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useRouter } from 'next/navigation';
 import { useFocusTrap } from './use-focus-trap';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { FollowButton } from '@/components/follow-button';
 import { DetailModal } from '@/components/detail-modal';
 import { SmartImage } from '@/components/smart-image';
 import { Icon } from '@/components/icon';
 import { useToast } from '@/components/toast';
-import { db, updateShared } from '@/lib/db';
-import { availabilityText, filterFollowingEntries, followCategory, followMatches, followTab, type FollowKind, type FollowEntry } from '@/lib/following';
+import { db, listManualWatches, updateShared } from '@/lib/db';
+import { availabilityText, filterFollowingEntries, followCategory, followMatches, followTab, type FollowIdentity, type FollowKind, type FollowEntry } from '@/lib/following';
+import { manualWatchKey, type ManualWatch } from '@/lib/manual-watched';
 import { enqueueFollowChecks, followSources, followSync } from '@/lib/follow-sync';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { knownMediaKind } from '@/lib/history-catalog';
@@ -20,7 +22,8 @@ import { matchEpisode } from '@/lib/auto-playback';
 import { buildWatchUrl, formatTime } from '@/lib/utils';
 import type { RecommendItem } from '@/lib/recommend-catalog';
 import { SHOW_SHORT_DRAMA_RESERVATION, type FollowingCategory } from '@/lib/following-events';
-import { hongguoCoverUrl, hongguoReservationDate } from '@/lib/hongguo';
+import { hongguoCoverUrl, hongguoReservationDate, OPEN_SHORT_DRAMA_DETAIL, type HongguoCard } from '@/lib/hongguo';
+import type { SearchResultItem } from '@/lib/types';
 import { HongguoReservationDate } from './hongguo-reservation-date';
 import { refreshShortDramaFollows, useShortDramaFollows } from '@/lib/short-drama-follows';
 import { desktopMediaEnabled } from '@/lib/desktop-media';
@@ -35,7 +38,11 @@ function formatCheckTime(timestamp: number): string {
 
 const CATEGORY_LABELS: Record<FollowKind, string> = { movie: '电影', tv: '剧集', anime: '动漫', unknown: '待分类' };
 const CATEGORIES: FollowKind[] = ['movie', 'tv', 'anime', 'unknown'];
-const filterKeyOf = (category: FollowingCategory, onlyUpdates: boolean, query: string) => JSON.stringify([category, onlyUpdates, query]);
+const filterKeyOf = (category: FollowingCategory, onlyUpdates: boolean, query: string, watched = false) => JSON.stringify([category, onlyUpdates, query, watched]);
+const shortDramaWatchedKey = ['short-drama-watched'] as const;
+type ReservationTab = 'pending' | 'online' | 'watched';
+type WatchedCard = ManualWatch | HongguoCard;
+type DetailSelection = FollowIdentity & { id: string; reference?: SearchResultItem };
 
 function FollowingTabs<T extends string>({ label, prefix, panelId, options, selected, onChange, className }: { label: string; prefix: string; panelId: string; options: { value: T; label: string; count: number }[]; selected: T; onChange: (value: T) => void; className: string }) {
   return <div role="tablist" aria-label={label} className={`following-tabs ${className}`}>{options.map(({ value, label, count }, index) => <button type="button" key={value} id={`${prefix}-${value}`} role="tab" aria-selected={selected === value} aria-controls={panelId} tabIndex={selected === value ? 0 : -1} onClick={() => onChange(value)} onKeyDown={event => {
@@ -46,9 +53,8 @@ function FollowingTabs<T extends string>({ label, prefix, panelId, options, sele
   }}>{label}<span>{count}</span></button>)}</div>;
 }
 
-function ShortDramaReservations({ initialId, onClose }: { initialId?: string; onClose: () => void }) {
+function ShortDramaReservations({ initialId, selected, onClose }: { initialId?: string; selected: 'pending' | 'online'; onClose: () => void }) {
   const snapshot = useShortDramaFollows();
-  const [selected, setSelected] = useState<'pending' | 'online'>(initialId ? 'online' : 'pending');
   const anchor = useRef<HTMLLIElement>(null), seen = useRef(false);
   const rows = snapshot?.[selected] || [];
   useEffect(() => {
@@ -58,19 +64,12 @@ function ShortDramaReservations({ initialId, onClose }: { initialId?: string; on
       void refreshShortDramaFollows(false, initialId).catch(() => {});
     }
   }, [initialId, selected, snapshot]);
-  const options = [
-    { value: 'pending' as const, label: '待上线', count: snapshot?.pending?.length || 0 },
-    { value: 'online' as const, label: '已上线', count: snapshot?.online?.length || 0 },
-  ];
   const openDrama = (id: string) => {
     void refreshShortDramaFollows(false, id).catch(() => {});
     if (window.location.pathname === '/short-drama') window.dispatchEvent(new CustomEvent(SHOW_SHORT_DRAMA_RESERVATION, { detail: id }));
     onClose();
   };
   return <>
-    <FollowingTabs label="预约状态" prefix="following-reservations" panelId="following-reservations-panel"
-      options={options} selected={selected} onChange={setSelected} className="" />
-    <div role="tabpanel" id="following-reservations-panel" aria-labelledby={`following-reservations-${selected}`}>
       {snapshot?.error && <p role="alert" className="following-description">{snapshot.error}</p>}
       {!snapshot ? <p role="status" className="catalog-empty">正在读取红果预约…</p> : !snapshot.signedIn && !snapshot.error
         ? <div className="following-empty"><p>登录红果账号后可查看预约。</p><Link href="/short-drama" className="btn-primary" onClick={onClose}>前往短剧</Link></div>
@@ -97,12 +96,36 @@ function ShortDramaReservations({ initialId, onClose }: { initialId?: string; on
           </div>
         </li>;
       })}</ul>}
-    </div>
   </>;
+}
+
+function WatchedCards({ rows, onOpen }: { rows: WatchedCard[]; onOpen: (row: WatchedCard) => void }) {
+  const mode = useAppStore(state => state.imageProxyMode);
+  const proxy = useAppStore(state => state.customImageProxy);
+  return <ul className="following-card-grid">{rows.map(row => {
+    const shortDrama = 'seriesId' in row;
+    const src = shortDrama ? hongguoCoverUrl(row.cover) : row.cover;
+    const label = shortDrama ? row.total > 0 ? `${row.total} 集` : '' : row.year;
+    return <li key={shortDrama ? row.seriesId : manualWatchKey(row)} className="following-card">
+      <button type="button" className="following-card-cover following-reservation-cover" aria-label={`查看《${row.title}》详情`} onClick={() => onOpen(row)}>
+        <Icon name="check" className="w-8 h-8" />
+        {src && (shortDrama ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={src} alt="" loading="lazy" referrerPolicy={src.startsWith('/') ? 'same-origin' : 'no-referrer'}
+            className="poster-image" onError={event => { event.currentTarget.hidden = true; }} />
+        ) : <SmartImage url={src} mode={mode} customProxy={proxy} alt="" className="poster-image" />)}
+        <span className="following-cover-tags"><span className="following-state-tag is-watched">已看完</span></span>
+      </button>
+      <div className="following-card-copy"><div className="following-title"><h2 title={row.title}>{row.title}</h2></div>
+        {label && <p className="following-meta">{label}</p>}
+      </div>
+    </li>;
+  })}</ul>;
 }
 
 export function FollowingPanel({ onClose, initialCategory, initialId }: { onClose: () => void; initialCategory?: FollowingCategory; initialId?: string }) {
   const entries = useLiveQuery(() => db.follows.orderBy('addedAt').reverse().toArray(), []);
+  const manualWatches = useLiveQuery(listManualWatches, []);
   const shelfBooks = useLiveQuery(() => libraryDB.books.filter(book => !!book.onShelf).toArray(), []);
   const shortDrama = useShortDramaFollows();
   const target = entries?.find(entry => entry.id === initialId);
@@ -115,7 +138,7 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
   }, [entries]);
   const preferredCategory = selectedCategory ?? targetCategory;
   const categoryOptions: { value: FollowingCategory; label: string; count: number }[] = CATEGORIES
-    .filter(value => value !== 'unknown' || categoryCounts.unknown || preferredCategory === 'unknown')
+    .filter(value => value !== 'unknown' || categoryCounts.unknown || preferredCategory === 'unknown' || manualWatches?.some(row => !knownMediaKind(row.kind)))
     .map(value => ({ value, label: CATEGORY_LABELS[value], count: categoryCounts[value] }));
   if (desktopMediaEnabled()) {
     categoryOptions.push({ value: 'shortDrama', label: '短剧', count: (shortDrama?.pending?.length || 0) + (shortDrama?.online?.length || 0) });
@@ -126,7 +149,24 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
   const isShortDrama = category === 'shortDrama';
   const isBooks = category === 'books';
   const [checkingShortDrama, setCheckingShortDrama] = useState(false);
-  const [query, setQuery] = useState(''), [onlyUpdates, setOnlyUpdates] = useState(false), [selection, setSelection] = useState<FollowEntry | null>(null);
+  const [followingTab, setFollowingTab] = useState<'following' | 'watched'>('following');
+  const [reservationTab, setReservationTab] = useState<ReservationTab>(initialCategory === 'shortDrama' && initialId ? 'online' : 'pending');
+  const [query, setQuery] = useState(''), [onlyUpdates, setOnlyUpdates] = useState(false), [selection, setSelection] = useState<DetailSelection | null>(null);
+  const showWatched = !isBooks && (isShortDrama ? reservationTab === 'watched' : followingTab === 'watched');
+  const queryClient = useQueryClient();
+  const shortDramaWatched = useQuery({
+    queryKey: shortDramaWatchedKey,
+    queryFn: async () => window.libreTVDesktop?.shortDramaWatched?.() ?? [],
+    enabled: isShortDrama && desktopMediaEnabled(),
+    staleTime: 0,
+    retry: false,
+  });
+  useEffect(() => {
+    if (!isShortDrama) return;
+    return window.libreTVDesktop?.onHongguoEvent?.(event => {
+      if (event.kind === 'progress') void queryClient.invalidateQueries({ queryKey: shortDramaWatchedKey, exact: true });
+    });
+  }, [isShortDrama, queryClient]);
   const panelRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [renderWindow, setRenderWindow] = useState({ key: '', count: 8 });
@@ -148,16 +188,27 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
   const sources = useMemo(() => followSources({ customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, sourcePreferences }), [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, sourcePreferences]);
   useSyncExternalStore(followSync.subscribe, followSync.snapshot, () => 0); const status = followSync.status(); const { toast } = useToast();
   const visible = useMemo(() => category === 'shortDrama' || category === 'books' ? [] : filterFollowingEntries(entries || [], { category, onlyUpdates, query }), [entries, category, onlyUpdates, query]);
-  const filterKey = filterKeyOf(category, onlyUpdates, query);
-  const initialIndex = initialId && category === targetCategory && !onlyUpdates && !query ? visible.findIndex(entry => entry.id === initialId) : -1;
+  const watched = isShortDrama ? shortDramaWatched.data || [] : (manualWatches || []).filter(mark => (mark.kind || 'unknown') === category);
+  const visibleWatched = showWatched ? watched.filter(row => row.title.toLowerCase().includes(query.trim().toLowerCase())) : [];
+  const resultCount = showWatched ? visibleWatched.length : visible.length;
+  const filterKey = filterKeyOf(category, onlyUpdates, query, showWatched);
+  const initialIndex = initialId && category === targetCategory && !showWatched && !onlyUpdates && !query ? visible.findIndex(entry => entry.id === initialId) : -1;
   const limit = renderWindow.key === filterKey ? renderWindow.count : renderWindow.key === '' && initialIndex >= 0 ? Math.max(8, Math.ceil((initialIndex + 1) / 8) * 8) : 8;
-  const shown = visible.slice(0, limit), hasMore = limit < visible.length;
+  const shown = visible.slice(0, limit), hasMore = limit < resultCount;
   const loadMore = () => setRenderWindow({ key: filterKey, count: limit + 8 });
   const changeCategory = (next: FollowingCategory) => {
     setSelectedCategory(next);
     if (next === category) return;
     setQuery(''); setOnlyUpdates(false);
+    setFollowingTab('following');
+    setReservationTab(initialCategory === 'shortDrama' && initialId ? 'online' : 'pending');
     setRenderWindow({ key: filterKeyOf(next, false, ''), count: 8 }); contentRef.current?.scrollTo({ top: 0 });
+  };
+  const changeList = () => {
+    setQuery('');
+    setOnlyUpdates(false);
+    setRenderWindow({ key: '', count: 8 });
+    contentRef.current?.scrollTo({ top: 0 });
   };
   useEffect(() => {
     const element = sentinel.current;
@@ -165,9 +216,18 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
     const observer = new IntersectionObserver(changes => { if (changes.some(change => change.isIntersecting)) { observer.disconnect(); setRenderWindow({ key: filterKey, count: limit + 8 }); } }, { root: contentRef.current, rootMargin: '120px' });
     observer.observe(element); return () => observer.disconnect();
   }, [hasMore, filterKey, limit, selection]);
-  const selectedKind = selection ? followCategory(selection) : 'unknown';
-  const metadata: RecommendItem | undefined = selection ? { id: selection.id, title: selection.title, cover: selection.cover || '', kind: selectedKind === 'unknown' ? 'movie' : selectedKind, year: selection.year, doubanId: selection.doubanId, bangumiId: selection.bangumiId, providers: [], regions: [], genres: [] } : undefined;
-  const view = (entry: FollowEntry) => { void updateShared('follows', entry.id, { newUpdate: false }); setSelection(entry); };
+  const selectedKind = knownMediaKind(selection?.kind);
+  const metadata: RecommendItem | undefined = selection ? { id: selection.id, title: selection.title, cover: selection.cover || '', kind: selectedKind || 'movie', year: selection.year, doubanId: selection.doubanId, bangumiId: selection.bangumiId, providers: [], regions: [], genres: [] } : undefined;
+  const view = (entry: FollowEntry) => {
+    void updateShared('follows', entry.id, { newUpdate: false });
+    setSelection({ ...entry, kind: followCategory(entry), reference: entry.availability.reference });
+  };
+  const viewWatched = (row: WatchedCard) => {
+    if (!('seriesId' in row)) { setSelection({ ...row, id: manualWatchKey(row) }); return; }
+    if (window.location.pathname === '/short-drama') window.dispatchEvent(new CustomEvent(OPEN_SHORT_DRAMA_DETAIL, { detail: row.seriesId }));
+    else router.push(`/short-drama?detail=${encodeURIComponent(row.seriesId)}`);
+    onClose();
+  };
   const checkReservations = async () => {
     setCheckingShortDrama(true);
     try { await refreshShortDramaFollows(true); }
@@ -190,11 +250,21 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
     } catch (error) { if (!controller.signal.aborted) { toast(error instanceof Error ? error.message : '暂时无法续播，请重新选择资源', 'warning'); view(entry); } }
     finally { if (!controller.signal.aborted) setResuming(''); }
   };
+  const reservationOptions: { value: ReservationTab; label: string; count: number }[] = [
+    { value: 'pending', label: '待上线', count: shortDrama?.pending?.length || 0 },
+    { value: 'online', label: '已上线', count: shortDrama?.online?.length || 0 },
+    { value: 'watched', label: '已看完', count: shortDramaWatched.data?.length || 0 },
+  ];
+  const followingOptions = [
+    { value: 'following' as const, label: '关注中', count: isShortDrama || isBooks ? 0 : categoryCounts[category] },
+    { value: 'watched' as const, label: '已看完', count: watched.length },
+  ];
+  const watchingPending = isShortDrama ? shortDramaWatched.isPending : manualWatches === undefined;
   return <><div className="following-modal-backdrop" style={selection ? { display: 'none' } : undefined} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={panelRef} role="dialog" aria-modal="true" aria-label="关注列表" className="following-modal" tabIndex={-1}>
       <header className="following-modal-header"><h2>关注列表</h2><button type="button" aria-label="关闭关注列表" title="关闭" onClick={onClose}><Icon name="close" /></button></header>
       <div ref={contentRef} className="following-page following-modal-content">
-    {!isBooks && <div className="following-heading"><p className="following-description">{isShortDrama ? shortDrama?.at
+    {!isBooks && !showWatched && <div className="following-heading"><p className="following-description">{isShortDrama ? shortDrama?.at
       ? `最近已查询更新 · ${formatCheckTime(shortDrama.at)}` : '登录红果账号后每 2 小时检查预约' : '启动及每 2 小时自动检查，已完结影片可手动检查'}</p>
       <button type="button" className="btn-ghost" disabled={isShortDrama ? checkingShortDrama || !shortDrama?.signedIn && !shortDrama?.error : status.running || !entries?.length}
         onClick={() => isShortDrama ? void checkReservations() : void enqueueFollowChecks((entries || []).map(entry => entry.id), { includeCompleted: true }).catch(() => toast('检查失败，请稍后重试', 'error'))}>
@@ -207,7 +277,25 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
         <input type="search" className="input" aria-label="搜索书架" placeholder="搜索书名、作者…" value={query} onChange={event => setQuery(event.target.value)} />
         <button type="button" className="btn-ghost" aria-haspopup="dialog" onClick={() => { onClose(); openBookFollows(); }}>我的书单</button>
       </div>
-    } /> : isShortDrama ? <ShortDramaReservations initialId={initialCategory === 'shortDrama' ? initialId : undefined} onClose={onClose} /> : <>
+    } /> : <>
+    {isShortDrama ? <FollowingTabs label="短剧分类" prefix="following-reservations" panelId="following-reservations-panel"
+      options={reservationOptions} selected={reservationTab} className="" onChange={value => { if (value !== reservationTab) { setReservationTab(value); changeList(); } }} />
+      : <FollowingTabs label="观看状态" prefix="following-status" panelId="following-status-panel"
+        options={followingOptions} selected={followingTab} className="" onChange={value => { if (value !== followingTab) { setFollowingTab(value); changeList(); } }} />}
+    <div role="tabpanel" id={isShortDrama ? 'following-reservations-panel' : 'following-status-panel'}
+      aria-labelledby={isShortDrama ? `following-reservations-${reservationTab}` : `following-status-${followingTab}`}>
+    {showWatched ? <>
+      {!!watched.length && <div className="following-controls">
+        <input type="search" className="input" aria-label="搜索已看完" placeholder="搜索片名…" value={query} onChange={event => setQuery(event.target.value)} />
+      </div>}
+      {isShortDrama && shortDramaWatched.isError ? <div className="following-empty">
+        <p role="alert">暂时无法读取已看完的短剧。</p>
+        <button type="button" className="btn-ghost" onClick={() => void shortDramaWatched.refetch()}>重试</button>
+      </div> : watchingPending ? <p className="catalog-empty" role="status">正在读取已看完的作品…</p>
+        : visibleWatched.length ? <WatchedCards rows={visibleWatched.slice(0, limit)} onOpen={viewWatched} />
+          : <p className="catalog-empty">{query ? '没有匹配的作品' : '暂无已看完的作品'}</p>}
+    </> : isShortDrama ? <ShortDramaReservations initialId={initialCategory === 'shortDrama' ? initialId : undefined}
+      selected={reservationTab === 'online' ? 'online' : 'pending'} onClose={onClose} /> : <>
     {!!entries?.length && <div className="following-controls"><input className="input" aria-label="搜索关注列表" placeholder={`搜索${CATEGORY_LABELS[category]}…`} value={query} onChange={(event) => { setQuery(event.target.value); setRenderWindow({ key: filterKeyOf(category, onlyUpdates, event.target.value), count: 8 }); contentRef.current?.scrollTo({ top: 0 }); }} /><label><input type="checkbox" checked={onlyUpdates} onChange={(event) => { setOnlyUpdates(event.target.checked); setRenderWindow({ key: filterKeyOf(category, event.target.checked, query), count: 8 }); contentRef.current?.scrollTo({ top: 0 }); }} />仅看有更新</label><span>{categoryCounts[category]} 部关注</span></div>}
     <div className="following-results">
     {!entries ? <p role="status" className="catalog-empty">正在读取关注列表…</p> : !entries.length ? <div className="following-empty"><Icon name="bookmark" className="w-10 h-10" /><h2>还没有关注的影片</h2><p>在推荐海报、影片详情或播放页点击“关注”，这里就会记录更新和观看进度。</p><Link href="/" className="btn-primary" onClick={onClose}>发现热门精选</Link></div> : !visible.length ? <p className="catalog-empty">{query || onlyUpdates ? '没有符合条件的关注项' : `暂无关注的${CATEGORY_LABELS[category]}`}</p> : <ul className="following-card-grid">{shown.map((entry) => {
@@ -223,6 +311,8 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
           <p className="following-check">{entry.checkedAt ? <>最近已查询更新 · <time dateTime={new Date(entry.checkedAt).toISOString()}>{formatCheckTime(entry.checkedAt)}</time></> : '尚未查询更新'}</p>
         </div><div className="following-card-actions">{progress && <button type="button" className="btn-primary following-card-resume" disabled={!!resuming} onClick={() => void resume(entry)}>{resuming === entry.id ? '正在定位…' : '继续观看'}</button>}<FollowButton item={entry} /><button type="button" className="btn-ghost" onClick={() => view(entry)}>查看资源</button></div>
       </li>;
-    })}</ul>}{hasMore && <div ref={sentinel} className="following-scroll-loader"><button type="button" onClick={loadMore}>继续向下浏览<span>或点击加载更多关注</span></button></div>}</div></>}</div>
-  </div>{visible.length > 0 && <footer className="following-scroll-status" aria-live="polite"><span>已显示 {shown.length} / {visible.length} 部</span><span>{hasMore ? '向下滚动自动加载' : '已显示全部关注'}</span></footer>}</section></div><DetailModal key={selection?.id || 'closed'} item={selection?.availability.reference || null} lookupTitle={selection && !selection.availability.reference ? selection.title : undefined} recommendation={metadata} sources={sources} onClose={() => setSelection(null)} onPlaybackStart={onClose} /></>;
+    })}</ul>}</div></>}
+    {hasMore && <div ref={sentinel} className="following-scroll-loader"><button type="button" onClick={loadMore}>继续向下浏览</button></div>}
+    </div></>}</div>
+  </div>{resultCount > 0 && <footer className="following-scroll-status" aria-live="polite"><span>已显示 {Math.min(limit, resultCount)} / {resultCount} 部</span>{hasMore && <span>向下滚动自动加载</span>}</footer>}</section></div><DetailModal key={selection?.id || 'closed'} item={selection?.reference || null} lookupTitle={selection && !selection.reference ? selection.title : undefined} recommendation={metadata} sources={sources} onClose={() => setSelection(null)} onPlaybackStart={onClose} /></>;
 }

@@ -9,6 +9,7 @@ import { historyKind } from './history-catalog';
 import { titleIdentity } from './catalog';
 import type { FollowKind } from './following';
 import { bestAvailability } from './following';
+import { sameManualWatch, type ManualWatch, type ManualWatchDetails, type ManualWatchIdentity } from './manual-watched';
 import { entityKey, normalizeSyncArtwork, sharedChanges, sharedKey, syncId, SYNC_DIRTY_EVENT, type SharedEntries, type SyncMeta, type SyncOperation, type SyncTable } from './user-sync-model';
 
 /**
@@ -347,6 +348,23 @@ export async function dismissShortDramaHistory(id: string, timestamp: number): P
     const through = Math.max(Date.now(), timestamp, (meta.shortDramaHistoryDismissals?.[id] || 0) + 1);
     await db.syncMeta.put({ ...meta, shortDramaHistoryDismissals: { ...meta.shortDramaHistoryDismissals, [id]: through } });
     return through;
+  });
+}
+
+export async function findManualWatch(identity: ManualWatchIdentity): Promise<ManualWatch | null> {
+  return (await listManualWatches()).find(entry => sameManualWatch(entry, identity)) ?? null;
+}
+
+export async function listManualWatches(): Promise<ManualWatch[]> {
+  return (await db.syncMeta.get('state'))?.manualWatched ?? [];
+}
+
+export async function setManualWatch(identity: ManualWatchDetails, watched: boolean, episodes?: number[]): Promise<void> {
+  await db.transaction('rw', db.syncMeta, async () => {
+    const meta = await ensureSyncMeta();
+    const manualWatched = (meta.manualWatched || []).filter(entry => !sameManualWatch(entry, identity));
+    if (watched) manualWatched.unshift({ ...identity, episodes: episodes?.length ? [...new Set(episodes)] : undefined });
+    await db.syncMeta.put({ ...meta, manualWatched });
   });
 }
 

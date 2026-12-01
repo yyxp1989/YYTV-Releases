@@ -1,4 +1,4 @@
-import { normalizeTitle } from './cms-parser';
+import { normalizeTitle } from './catalog';
 import { actorInCast, isSupplement, personNameIdentity } from './actor-identity';
 import { artworkUrl } from './artwork-url';
 import { inferFollowKind } from './following';

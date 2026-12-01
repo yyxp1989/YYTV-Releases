@@ -238,6 +238,14 @@ export const api = {
     request<RatingResponse>('/api/recommend/ratings', {
       method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ includeImdb, cacheOnly, items: items.map(({ id, title, originalTitle, year, doubanId, bangumiId }) => ({ id, title, originalTitle, year, doubanId, bangumiId })) }),
     }),
+  synopsis: (identity: { title: string; originalTitle?: string; year?: string; doubanId?: string; bangumiId?: string }, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ title: identity.title });
+    for (const key of ['originalTitle', 'year', 'doubanId', 'bangumiId'] as const) {
+      const value = identity[key];
+      if (value) params.set(key, value);
+    }
+    return request<{ synopsis?: string; provider?: 'douban' | 'bangumi' }>(`/api/recommend/synopsis?${params}`, { signal });
+  },
 
   /** Bangumi 每日放送（免 key），首页推荐的另一数据源 */
   bangumiCalendar: (signal?: AbortSignal) => request<BangumiCalendarResponse>('/api/bangumi/calendar', { signal }),

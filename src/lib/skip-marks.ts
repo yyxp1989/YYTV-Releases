@@ -1,4 +1,4 @@
-import { normalizeTitle } from './cms-parser';
+import { normalizeTitle } from './catalog';
 
 /**
  * 跳过片段：标记的归一化、校验与「当前是否命中」判定。

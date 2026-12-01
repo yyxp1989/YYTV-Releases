@@ -125,6 +125,26 @@ describe('POST /api/search', () => {
     expect(lines[lines.length - 1].type).toBe('done');
   });
 
+  it('cancels active sources and skips backup sources when the client closes the stream', async () => {
+    let started!: () => void;
+    let stopped!: () => void;
+    const scanning = new Promise<void>(resolve => { started = resolve; });
+    const cancelled = new Promise<void>(resolve => { stopped = resolve; });
+    const fetchSpy = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener('abort', () => { stopped(); reject(signal.reason); }, { once: true });
+      started();
+    }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const sources = [{ ...SOURCES[0], preferred: true }, SOURCES[1]];
+    const response = await POST(makeRequest({ wd: '关窗取消测试', sources }, true));
+    await scanning;
+    const reader = response.body!.getReader();
+    await reader.cancel();
+    await cancelled;
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it.each([true, false])('逐源、最终与缓存结果使用相同过滤规则（成人过滤：%s）', async (filterAdult) => {
     const sources: SourceConfig[] = [
       { key: 'good', name: '有效源', url: `https://cms.example.com/consistent-${filterAdult}` },

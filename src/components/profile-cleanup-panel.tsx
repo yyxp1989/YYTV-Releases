@@ -72,7 +72,7 @@ export function ProfileCleanupPanel() {
         {phase === 'restarting' ? '正在保存，即将重启…' : '清理所选并重启'}
       </button>
     </> : <p role="status" className="profile-location-help">没有可清理的项目。</p>)}
-    {last && <p role="status" className="profile-location-help">{last.error || `最近清理 ${last.count} 项，原占用约 ${formatCacheBytes(last.bytes)}${last.skipped ? `，${last.skipped} 项未能处理` : ''}。`}</p>}
+    {last?.error && <p role="status" className="profile-location-help">{last.error}</p>}
     {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
   </section>;
 }

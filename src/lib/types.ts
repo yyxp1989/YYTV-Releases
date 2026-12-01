@@ -24,6 +24,7 @@ export interface SearchResultItem {
   year?: string;
   area?: string;
   remarks?: string;
+  desc?: string;
   /** Preserved for exact actor-name search, independently of title matching. */
   actor?: string;
   /** Explicit source metadata; an available episode count is never a planned total. */

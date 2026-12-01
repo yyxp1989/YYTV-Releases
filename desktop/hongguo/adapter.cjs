@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 60;
+const ADAPTER_REVISION = 61;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -1152,6 +1152,21 @@ function adaptPlaybackCopy(source, embedded) {
   return source;
 }
 
+function adaptPlaybackErrorActions(source, embedded) {
+  for (const pattern of [
+    /[\w$]+\.jsx\("button",\{className:"btn btn-outline",onClick:\(\)=>[\w$]+==null\?void 0:[\w$]+\("settings"\),children:[\w$]+\("播放设置"\)\}\)/g,
+    /![\w$]+&&[\w$]+\.jsxs\("button",\{className:"btn btn-outline",onClick:\(\)=>[\w$]+\([\w$]+,!0\),children:\[[\w$]+\.jsx\([\w$]+,\{size:\d+\}\),[\w$]+\("重新转码后播放"\)\]\}\)/g,
+    /[\w$]+\.jsx\("button",\{className:"btn btn-outline",onClick:\(\)=>[\w$]+\([\w$]+,!0\),children:[\w$]+\("转码后播放"\)\}\)/g,
+  ]) {
+    const [action] = matchRenderer(source, pattern);
+    source = replace(source, action, `(!${embedded} && ${action})`);
+  }
+
+  const [hint] = matchRenderer(source,
+    /[\w$]+\|\|\([\w$]+\?"请重新连接片源，或在播放设置中更换画质。安卓兼容转码尚未接入。":"请先重新连接片源；若仍有画面或格式问题，可尝试转码为 H\.264 兼容格式。"\)/g);
+  return replace(source, hint, `${embedded} ? "请重试本集。" : (${hint})`);
+}
+
 function adaptFrameHandoff(source) {
   // The same media element can move to a different document with its own paint clock.
   const [schedule, decoded, video, reveal, frame] = matchRenderer(source,
@@ -1676,6 +1691,7 @@ function adaptPlayerRenderer(source) {
     /\.fileUrl&&\([\w$]+\|\|[\w$]+\([\w$]+,[\w$]+\)!==[\w$]+\.current\)&&\(([^()]+\([^()]+\)\|\|![\w$]+\([^()]+\))\)/g);
   source = replace(source, localQuality, localQuality.replace(currentQualityRule, `${embedded}||${currentQualityRule}`));
   source = adaptPlaybackCopy(adaptAutomaticQualityRenderer(source), embedded);
+  source = adaptPlaybackErrorActions(source, embedded);
   const [prefetch, prefetchJob, prefetchQualities] = matchRenderer(source,
     /prepareOnlinePlay\(\{requestId:([\w$]+)\.requestId,vid:\1\.vid,seriesId:\1\.seriesId,vidIndex:\1\.vidIndex,quality:([\w$]+)\[[\w$]+\],prefetch:[\w$]+\.current!==\1\}\)/g);
   source = replace(source, prefetch, prefetch.slice(0, -2) + `,yytvAutoQuality:${prefetchQualities}.length>1,yytvNextPrefetch:${prefetchJob}.yytvNextPrefetch})`);

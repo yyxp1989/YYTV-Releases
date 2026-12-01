@@ -14,6 +14,7 @@ if (location.origin === 'https://libretv.localhost') {
       return () => ipcRenderer.removeListener('libretv:short-drama-login-required', handler);
     },
     shortDramaHistory: () => ipcRenderer.invoke('libretv:short-drama-history'),
+    shortDramaWatched: () => ipcRenderer.invoke('libretv:short-drama-watched'),
     shortDramaCache: kind => ipcRenderer.invoke('libretv:short-drama-cache', kind),
     shortDramaDownloads: (action, taskId) => ipcRenderer.invoke('libretv:short-drama-downloads', action, taskId),
     shortDramaDownloadActivity: () => ipcRenderer.invoke('libretv:short-drama-download-activity'),

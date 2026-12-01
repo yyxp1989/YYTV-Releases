@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { dramaCard, id } = require('./hongguo-library.cjs');
+const { seriesCompletion } = require('./hongguo-playback.cjs');
 
 async function readHistoryFile(directory, name, maxBytes) {
   const file = await fs.open(path.join(directory, name), 'r').catch(error => {
@@ -19,10 +20,16 @@ async function readHistoryFile(directory, name, maxBytes) {
   }
 }
 
+async function readLocalPlayback(directory) {
+  return Promise.all([
+    readHistoryFile(directory, 'data.json', 32 * 1024 * 1024),
+    readHistoryFile(directory, 'data.playback.json', 16 * 1024 * 1024),
+  ]);
+}
+
 /** Project local history without initializing the short-drama module or migrating its files. */
 async function readLocalShortDramaHistory(directory) {
-  const data = await readHistoryFile(directory, 'data.json', 32 * 1024 * 1024);
-  const playback = await readHistoryFile(directory, 'data.playback.json', 16 * 1024 * 1024);
+  const [data, playback] = await readLocalPlayback(directory);
   if (!Array.isArray(data.series)) return [];
   const seen = new Set();
   return data.series.flatMap(series => {
@@ -41,4 +48,21 @@ async function readLocalShortDramaHistory(directory) {
   }).sort((a, b) => b.timestamp - a.timestamp).slice(0, 100);
 }
 
-module.exports = { readLocalShortDramaHistory };
+async function readLocalShortDramaWatched(directory) {
+  const [data, playback] = await readLocalPlayback(directory);
+  if (!Array.isArray(data.series)) return [];
+  const cards = new Map();
+  for (const series of data.series) {
+    const seriesId = id(series?.series_id);
+    if (!seriesId || series.forgotten || cards.has(seriesId)) continue;
+    const record = playback[seriesId] ?? data.playback?.[seriesId];
+    if (!record?.yytvManualCompletedEpisodes?.length) continue;
+    const { markedWatched, total } = seriesCompletion(series, record);
+    if (!markedWatched) continue;
+    const card = dramaCard({ ...series, total: Math.max(total, Number(series.episode_count) || 0) });
+    if (card) cards.set(seriesId, card);
+  }
+  return [...cards.values()];
+}
+
+module.exports = { readLocalShortDramaHistory, readLocalShortDramaWatched };

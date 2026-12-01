@@ -1,6 +1,10 @@
 import type { SearchResultItem, VideoDetail } from './types';
 import { artworkUrl } from './artwork-url';
 import { actorInCast, isSupplement } from './actor-identity';
+import { plainSynopsis } from './synopsis';
+import { normalizeTitle } from './catalog';
+
+export { normalizeTitle } from './catalog';
 
 /**
  * Apple CMS（苹果CMS）资源站响应解析
@@ -42,6 +46,7 @@ export function parseSearchList(
       year: typeof vod.vod_year === 'string' ? vod.vod_year : undefined,
       area: typeof vod.vod_area === 'string' ? vod.vod_area : undefined,
       remarks: typeof vod.vod_remarks === 'string' ? vod.vod_remarks : undefined,
+      desc: (plainSynopsis(vod.vod_content) || plainSynopsis(vod.vod_blurb))?.slice(0, 1000),
       actor: typeof vod.vod_actor === 'string' ? vod.vod_actor.slice(0, 20000) : undefined,
       ...episodeMetadata(vod),
       sourceUrl: source.url,
@@ -105,7 +110,7 @@ export function parseDetail(
     videoInfo: {
       title: str(vod.vod_name),
       cover: artworkUrl(vod.vod_pic, source.url),
-      desc: str(vod.vod_content),
+      desc: plainSynopsis(vod.vod_content) || plainSynopsis(vod.vod_blurb),
       typeName: str(vod.type_name),
       year: str(vod.vod_year),
       area: str(vod.vod_area),
@@ -161,7 +166,7 @@ export function parseDetailPageHtml(
     episodes,
     videoInfo: {
       title: titleMatch ? titleMatch[1].trim() : undefined,
-      desc: descMatch ? descMatch[1].replace(/<[^>]+>/g, ' ').trim() : undefined,
+      desc: plainSynopsis(descMatch?.[1]),
       sourceKey: source.key,
       sourceName: source.name,
       sourceUrl: source.url,
@@ -184,14 +189,6 @@ export function isAdultContent(typeName: string | undefined): boolean {
 export function filterAdultResults<T extends { typeName?: string }>(items: T[], enabled: boolean): T[] {
   if (!enabled) return items;
   return items.filter((item) => !isAdultContent(item.typeName));
-}
-
-/**
- * 归一化标题/关键词：去空白、标点与符号，转小写。
- * 用于跨标点差异匹配（源站存「摔跤吧!爸爸」而用户搜「摔跤吧！爸爸」）。
- */
-export function normalizeTitle(s: string): string {
-  return s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 }
 
 /**
