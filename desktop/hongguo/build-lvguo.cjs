@@ -139,12 +139,10 @@ pub async fn register_yytv_local(id: u64, file: String) -> Result<(), String> {
 
 impl MediaServer {`],
       ['    let mut range_header: Option<String> = None;',
-        '    let mut range_header: Option<String> = None;\n    let mut media_token = None;\n    let mut send_cached_head = false;'],
+        '    let mut range_header: Option<String> = None;\n    let mut media_token = None;'],
       ['                range_header = Some(v.trim().to_string());\n            }', `                range_header = Some(v.trim().to_string());
             } else if k.trim().eq_ignore_ascii_case("x-yytv-media-token") {
                 media_token = Some(v.trim().to_string());
-            } else if k.trim().eq_ignore_ascii_case("x-yytv-prefetched") {
-                send_cached_head = v.trim() == "1";
             }`],
       ['    let parts: Vec<&str> = request_line.split_whitespace().collect();', `    if let Ok(expected) = std::env::var("YYTV_LVGUO_MEDIA_TOKEN") {
         if media_token.as_deref() != Some(expected.as_str()) {
@@ -168,34 +166,6 @@ impl MediaServer {`],
         }
         return Ok(());
     }`],
-      ['            is_head,\n            &self.content,', '            is_head,\n            false,\n            &self.content,'],
-      ['        method == "HEAD",\n        &content,', '        method == "HEAD",\n        send_cached_head,\n        &content,'],
-      ['    is_head: bool,\n    content: &Arc<Content>,', '    is_head: bool,\n    send_cached_head: bool,\n    content: &Arc<Content>,'],
-      ['    if !is_head && upstream_start <= end {', `    // A cached prefix can be sent before opening the next CDN range.
-    let send_head_first = send_cached_head && !is_head && start == 0 && upstream_start > start && upstream_start <= end;
-    if !send_head_first && !is_head && upstream_start <= end {`],
-      ['    // 2) 剩余字节直接按上游 Range 分块拉流，边收边 AES-CTR 原地解密并吐给客户端', `    if send_head_first {
-        // Headers and media bytes are already on the wire. Retry this rendition's URLs only;
-        // a failed tail must truncate the stream so the player can reconnect by playback time.
-        upstream_resp = open_range_stream(&meta.urls, cur, end, http, Some(total)).await.ok();
-    }
-
-    // 2) 剩余字节直接按上游 Range 分块拉流，边收边 AES-CTR 原地解密并吐给客户端`],
-      ['open_range_stream(&meta.urls, upstream_start, end, http)', 'open_range_stream(&meta.urls, upstream_start, end, http, None)'],
-      ['open_range_stream(&meta.urls, retry_start, end, http)', 'open_range_stream(&meta.urls, retry_start, end, http, None)'],
-      ['open_range_stream(urls, start, end, http)', 'open_range_stream(urls, start, end, http, None)'],
-      ['    http: &Client,\n) -> Result<reqwest::Response, (bool, String)>', '    http: &Client,\n    exact_total: Option<usize>,\n) -> Result<reqwest::Response, (bool, String)>'],
-      ['    let range_val = format!("bytes={start}-{end}");\n    for url in urls {', `    let range_val = format!("bytes={start}-{end}");
-    let expected_range = exact_total.map(|total| format!("bytes {start}-{end}/{total}"));
-    for url in urls {`],
-      ['                return Ok(resp);', `                if let Some(expected) = expected_range.as_deref() {
-                    let actual = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|value| value.to_str().ok());
-                    if code != 206 || actual != Some(expected) {
-                        last_err = "上游返回的分段范围不匹配".into();
-                        continue;
-                    }
-                }
-                return Ok(resp);`],
     ]);
     const bin = path.join(directory, 'core/src/bin');
     await fs.mkdir(bin, { recursive: true });

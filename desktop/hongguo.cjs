@@ -589,7 +589,9 @@ class Hongguo {
     }
     if (name === 'episode' || name === 'retry') {
       if (!Number.isSafeInteger(value) || value < 1 || value > 10000) throw new Error('无效的短剧集数');
-      return this.invoke('play-series', { seriesId: target.id, vidIndex: value, resume: name === 'retry' });
+      return this.invoke('play-series', {
+        seriesId: target.id, vidIndex: value, resume: name === 'retry', episodeOnly: name === 'episode',
+      });
     }
     return null;
   }

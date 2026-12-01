@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 54;
+const ADAPTER_REVISION = 58;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -1073,7 +1073,7 @@ function adaptAutomaticQualityRenderer(source) {
   source = replace(source, `function ${advance}(){`, `function ${advance}(yytvBeforeCompat){`);
   const [advanceTail] = matchRenderer(source, /`正在自动切换到\$\{[^}]+\}…`\),[\w$]+\([^{}]+?,!0\)\}return!\(/g);
   source = replace(source, advanceTail, advanceTail.replace('}return!(', '}if(yytvBeforeCompat === true)return false;return!('));
-  const [, streamingQualities] = matchRenderer(source, /,force:[\w$]+,yytvAutoQuality:([\w$]+)\.length>1\}\)/g);
+  const [, streamingQualities] = matchRenderer(source, /,force:[\w$]+\|\|yytvRetryPrepared,yytvAutoQuality:([\w$]+)\.length>1\}\)/g);
   const [ready, request, result] = matchRenderer(source,
     /([\w$]+)\.streamId=([\w$]+)\.streamId,\1\.codec=\2\.codec,\1\.prepared=!0/g);
   return replace(source, ready, `const yytvQualityIndex = ${streamingQualities}.indexOf(${result}.yytvResolvedQuality);
@@ -1216,26 +1216,89 @@ function adaptFullscreenPlaybackInfo(source, embedded) {
   return replace(source, clock, `${fullscreen}&&${clock}`);
 }
 
+function adaptEpisodeSelectionHandoff(source) {
+  const [initialization, react, target] = matchRenderer(source,
+    /([\w$]+)\.useEffect\(\(\)=>\{let [\w$]+=!1;const [\w$]+=[\w$]+\.current;return [\w$]+\(!0\),\(async\(\)=>\{(?=[\s\S]{0,600}"加载剧库失败: ")[\s\S]{0,700}?\},\[([\w$]+)==null\?void 0:\2\.ts,[\w$]+,[\w$]+,[\w$]+\]\)/g);
+  const [, loading, series, detail] = matchRenderer(source,
+    /\b([\w$]+)\|\|![\w$]+\|\|[\w$]+\.seriesId!==String\(([\w$]+)\)\|\|String\(([\w$]+)==null\?void 0:\3\.series_id\)!==[\w$]+\.seriesId\|\|\(/g);
+  const [, selectedSeries] = matchRenderer(source,
+    /([\w$]+)\.current=String\([\w$]+\),[\w$]+\.current=!1,[\w$]+\.current=null,[\w$]+\.current=null,[\w$]+==null\|\|[\w$]+\(String\([\w$]+\)\)/g);
+  const [, goToEpisode] = matchRenderer(source, /,onEpisodeChange:([\w$]+),episodesOpen:/g);
+
+  // The library navigation effect also runs for other renders; consume each episode target once.
+  return replace(source, initialization, `const yytvSelectedEpisode = ${react}.useRef(null);
+  ${initialization.replace('()=>{let ', `() => {
+    if (${target}?.episodeOnly && document.documentElement.classList.contains("yytv-embedded-player")) {
+      if (yytvSelectedEpisode.current === ${target}) return;
+      const id = String(${target}.seriesId);
+      const index = ${target}.vidIndex;
+      if (!${loading} && ${selectedSeries}.current === id && String(${series}) === id &&
+          String(${detail}?.series_id) === id &&
+          ${detail}.episodes.some(episode => episode.vid_index === index && episode.vid && !episode.locked)) {
+        yytvSelectedEpisode.current = ${target};
+        ${goToEpisode}(index, 0, ${target}.autoplay !== false);
+        return;
+      }
+    }
+    let `)}`);
+}
+
 function adaptCachedHandoff(source) {
-  const [video, jsx, element, props, software, activeVideo, videoUrl, metadata] = matchRenderer(source,
-    /([\w$]+)\.jsx\(([\w$]+),(\{\.\.\.([\w$]+)\?\{videoRef:([\w$]+),onBeforeDestroy:[\s\S]{0,150}?crossOrigin:"anonymous",src:([\w$]+)\|\|void 0,className:"player-video",[\s\S]{0,800}?onLoadedMetadata:([\w$]+),[\s\S]{0,3700}?\}\})\)(?=,[\w$]+\.jsx\("canvas",\{ref:[\w$]+,className:"player-transition-frame")/g);
+  const playerVideo = /([\w$]+)\.jsx\(([\w$]+),(\{\.\.\.([\w$]+)\?\{videoRef:([\w$]+),onBeforeDestroy:[\s\S]{0,150}?crossOrigin:"anonymous",src:([\w$]+)\|\|void 0,className:"player-video",[\s\S]{0,800}?onLoadedMetadata:([\w$]+),[\s\S]{0,5050}?\}\})\)(?=,[\w$]+\.jsx\("canvas",\{ref:[\w$]+,className:"player-transition-frame")/g;
+  const [, , , , software, activeVideo, videoUrl, metadata] = matchRenderer(source, playerVideo);
   const [refs, react, preparedJobs] = matchRenderer(source,
     /const [\w$]+=([\w$]+)\.useRef\(""\),[\w$]+=\1\.useRef\(0\),[\w$]+=\1\.useRef\(null\),[\w$]+=\1\.useRef\(null\),([\w$]+)=\1\.useRef\(\[\]\),[\w$]+=\1\.useRef\(new Map\)/g);
   const embedded = 'document.documentElement.classList.contains("yytv-embedded-player")';
   source = replace(source, refs, `const yytvStandbyVideo=${react}.useRef(null), yytvWarmRequest=${react}.useRef(null),
-    yytvPromotion=${react}.useRef(null);
+    yytvPromotion=${react}.useRef(null), yytvWaitingHandoff=${react}.useRef(null);
   const [yytvVideoSlot,setYytvVideoSlot]=${react}.useState(0), [yytvWarmUrl,setYytvWarmUrl]=${react}.useState("");
   const yytvClearStandby = () => {
     if (!yytvWarmRequest.current) return;
     yytvWarmRequest.current = null;
     setYytvWarmUrl("");
   };
+  const yytvStandbyFor = (request, url, seek) => {
+    if (!url || seek !== 0 || yytvWarmRequest.current !== request) return null;
+    const current = ${activeVideo}.current;
+    const standby = yytvStandbyVideo.current;
+    const owner = current?.ownerDocument;
+    if (!current || standby?.ownerDocument !== owner || owner.pictureInPictureElement === current ||
+        owner.fullscreenElement === current || standby.getAttribute("src") !== url || standby.error) return null;
+    return standby;
+  };
+  const yytvEnoughOpeningBuffer = video => {
+    if (!video || video.currentSrc !== video.src || video.readyState < 3 ||
+        !video.videoWidth || video.seeking || video.error) return false;
+    const needed = Math.min(1.0, Number.isFinite(video.duration) ? video.duration : Infinity);
+    const buffered = video.buffered;
+    return buffered.length > 0 && buffered.start(0) <= 0.05 && buffered.end(0) >= needed;
+  };
+  const yytvAwaitOpeningBuffer = (video, signal) => new Promise(resolve => {
+    const source = video.getAttribute("src");
+    const clock = video.ownerDocument.defaultView || window;
+    let frame;
+    const done = () => {
+      clearTimeout(deadline);
+      clock.cancelAnimationFrame(frame);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const check = () => {
+      if (video.getAttribute("src") !== source || video.error || yytvEnoughOpeningBuffer(video)) {
+        done();
+      } else frame = clock.requestAnimationFrame(check);
+    };
+    // Video progress events can lag updates to the buffered ranges.
+    const deadline = setTimeout(done, 1200);
+    signal.addEventListener("abort", done, { once: true });
+    check();
+  });
   const yytvWarmFor = request => {
     const result = request.yytvPreparedResult;
     const current = ${activeVideo}.current;
     if (!${embedded} || ${software} || !current || current.paused || current.readyState < 3 ||
         current.ownerDocument.pictureInPictureElement === current ||
-        !result?.streaming || !result.url?.startsWith("hongguo-stream://play/") ||
+        !result?.streaming || typeof result.url !== "string" || !result.url.startsWith("hongguo-stream://play/") ||
         request.yytvWarmFailed || yytvWarmRequest.current === request) return;
     yytvWarmRequest.current = request;
     setYytvWarmUrl(result.url);
@@ -1260,55 +1323,177 @@ function adaptCachedHandoff(source) {
   source = replace(source, read, read.replace(`let ${response}=${prefetched}?await ${prefetched}.promise:null`,
     `let ${response}=${prefetched}?(${prefetched}.yytvPreparedResult??await ${prefetched}.promise):null`));
 
-  const [begin, seek] = matchRenderer(source, new RegExp(
-    String.raw`\b${active.replaceAll('$','\\$')}\.current=\w+,[\w$]+\.current=([\w$]+),[\w$]+\([\w$]+\),[\w$]+\(null\);const [\w$]+=\(${prefetched.replaceAll('$','\\$')}==null\?void 0:${prefetched.replaceAll('$','\\$')}\.ready\)===!0;`, 'g'));
+  const [qualityStart, qualityIndex, qualities, requestedIndex, stopFallback] = matchRenderer(source, new RegExp(
+    String.raw`const ([\w$]+)=${prefetched.replaceAll('$','\\$')}&&([\w$]+)\.length>1\?${request.replaceAll('$','\\$')}\.qualityIndex\+1:([\w$]+);for\(let [\w$]+=\1;[^;]+&&!([\w$]+)\(${response.replaceAll('$','\\$')}\)&&[^;]+;`, 'g'));
+  source = replace(source, qualityStart, `const yytvRetryPrepared = ${embedded} && !!${prefetched} &&
+    !${stopFallback}(${response}) && (${prefetched}.yytvWarmFailed || !${response}?.success);
+    if (yytvRetryPrepared) {
+      yytvClearStandby();
+      await window.electronAPI.releaseOnlinePlay({ requestId: ${request}.requestId }).catch(() => {});
+      if (${active}.current !== ${request}) return;
+      ${response} = null;
+    }
+    const ${qualityIndex}=yytvRetryPrepared ? (${prefetched}.yytvWarmFailed ? ${request}.qualityIndex : ${requestedIndex})
+      : ${prefetched}&&${qualities}.length>1?${request}.qualityIndex+1:${requestedIndex};
+    ${qualityStart.slice(qualityStart.indexOf('for('))}`);
+  const [foregroundPrepare, series, foregroundForce] = matchRenderer(source,
+    /prepareOnlinePlay\(\{requestId:[\w$]+\.requestId,vid:[\w$]+\.vid,seriesId:([\w$]+),vidIndex:[\w$]+,quality:[\w$]+\[[\w$]+\],force:([\w$]+)\}\)/g);
+  source = replace(source, foregroundPrepare, foregroundPrepare.replace(`,force:${foregroundForce}`,
+    `,force:${foregroundForce}||yytvRetryPrepared,yytvAutoQuality:${qualities}.length>1`));
+
+  const [begin, seek, target] = matchRenderer(source, new RegExp(
+    String.raw`\b${active.replaceAll('$','\\$')}\.current=\w+,[\w$]+\.current=([\w$]+),[\w$]+\(([\w$]+)\),[\w$]+\(null\);const [\w$]+=\(${prefetched.replaceAll('$','\\$')}==null\?void 0:${prefetched.replaceAll('$','\\$')}\.ready\)===!0;`, 'g'));
   if (!begin.includes(`=${request},`)) throw new Error("短剧预缓存请求适配点已变化");
+  const [reset, resetName, autoplayArg, preserveArg, save, snapshot, loadedMedia] = matchRenderer(source,
+    /([\w$]+)=[\w$]+\.useCallback\(\(([\w$]+)=!0,([\w$]+)=!1\)=>\{[^;]+,([\w$]+)\(!0\),([\w$]+)\(\);const [\w$]+=([\w$]+)\.current;\6\.current=null,[\w$]+==null\|\|[\w$]+\.element\.pause\(\)/g);
+  source = replace(source, reset, reset.replace(`(${autoplayArg}=!0,${preserveArg}=!1)`,
+    `(${autoplayArg}=!0,${preserveArg}=!1,yytvSkipSnapshot=false)`)
+    .replace(`,${save}(!0),${snapshot}();`, `,${save}(!0);yytvWaitingHandoff.current?.abort();yytvWaitingHandoff.current=null;if (!yytvSkipSnapshot) ${snapshot}();`));
+  const [start] = matchRenderer(source, new RegExp(
+    String.raw`\b${resetName.replaceAll('$','\\$')}\([\w$]+,${foregroundForce.replaceAll('$','\\$')}===!1\),[\w$]+\([\w$]+=>\{const [\w$]+=\{\.\.\.[\w$]+\};return delete [\w$]+\[${target.replaceAll('$','\\$')}\],[\w$]+\}\);`, 'g'));
+  source = replace(source, start, `(() => {
+    const previous = ${loadedMedia}.current;
+    const previousRequest = ${active}.current;
+    yytvChangingEpisode = ${embedded} && (
+      !!previous && previous.seriesId === ${series} && previous.vidIndex !== ${target} ||
+      previousRequest?.yytvEpisodeHandoff === true && previousRequest.vid === yytvTargetVid
+    );
+    const standby = ${prefetched} && yytvStandbyFor(${prefetched}, ${prefetched}.yytvPreparedResult?.url, ${seek});
+    const ready = yytvEnoughOpeningBuffer(standby);
+    ${start.replace(`,${foregroundForce}===!1)`, `,${foregroundForce}===!1,!!ready)`).slice(0, -1)};
+  })();`);
+  const [selection, sourceIntent, episode] = matchRenderer(source, new RegExp(
+    String.raw`([\w$]+\.current=\x60\$\{${series.replaceAll('$','\\$')}\}:\$\{${target.replaceAll('$','\\$')}\}\x60;)const ${seek.replaceAll('$','\\$')}=[^;]+?,${prefetched.replaceAll('$','\\$')}=[^;]+?\.vid===([\w$]+)\.vid[^;]+;`, 'g'));
+  source = replace(source, selection, `let yytvChangingEpisode = false;
+  const yytvTargetVid = ${episode}.vid;
+  ${selection.slice(sourceIntent.length).replace('const ', 'let ')}
+  yytvWaitingHandoff.current?.abort();
+  yytvWaitingHandoff.current = null;
+  const yytvCandidate = ${prefetched} && yytvStandbyFor(${prefetched}, ${prefetched}.yytvPreparedResult?.url, ${seek});
+  if (yytvCandidate && !yytvEnoughOpeningBuffer(yytvCandidate) && ${loadedMedia}.current) {
+    const previous = ${loadedMedia}.current;
+    const controller = new AbortController();
+    yytvWaitingHandoff.current = controller;
+    await yytvAwaitOpeningBuffer(yytvCandidate, controller.signal);
+    if (yytvWaitingHandoff.current !== controller) return;
+    yytvWaitingHandoff.current = null;
+    if (${loadedMedia}.current !== previous) return;
+    if (yytvCandidate.error) ${prefetched}.yytvWarmFailed = true;
+    if (!${preparedJobs}.current.includes(${prefetched})) ${prefetched} = null;
+  }
+  ${sourceIntent}`);
+  source = replace(source, begin, begin + `
+    ${request}.yytvEpisodeHandoff = yytvChangingEpisode;
+  `);
+
+  const [endedTeardown, oldCleanup, nextEpisode, oldRefresh] = matchRenderer(source,
+    /([\w$]+&&[\w$]+)&&\(([\w$]+)&&[\w$]+\(\),[\w$]+\.current=null,\([\w$]+=[\w$]+\.current\)==null\|\|[\w$]+\.pause\(\),\([\w$]+=[\w$]+\.current\)==null\|\|[\w$]+\.removeAttribute\("src"\),\([\w$]+=[\w$]+\.current\)==null\|\|[\w$]+\.load\(\),[\w$]+\.current="",([\w$]+\([\w$]+=>\{const [\w$]+=\{\.\.\.[\w$]+\};return delete [\w$]+\[[\w$]+\],[\w$]+\}\))\)(?=,\2\?\([\w$]+\(\2\.vid_index,0\))/g);
+  source = replace(source, endedTeardown, `${oldCleanup}&&(() => {
+    if (!${embedded} || !${nextEpisode}?.vid) ${endedTeardown.slice(oldCleanup.length+3, endedTeardown.lastIndexOf(',' + oldRefresh))};
+    ${oldRefresh};
+  })()`);
+  const [releaseEnded, released, releaseCurrent] = matchRenderer(source, new RegExp(
+    String.raw`const ([\w$]+)=${oldCleanup.replaceAll('$','\\$')}\?([\w$]+)\(\):null;`, 'g'));
+  source = replace(source, releaseEnded, `const yytvWaitForNext = ${embedded} && !!${nextEpisode}?.vid;
+  let yytvNextStart;
+  const ${released}=${oldCleanup}&&!yytvWaitForNext?${releaseCurrent}():null;`);
+  const [advanceEpisode, nextAction] = matchRenderer(source, new RegExp(
+    String.raw`${nextEpisode.replaceAll('$','\\$')}\?\(([\w$]+)\(${nextEpisode.replaceAll('$','\\$')}\.vid_index,0\),[\w$]+\(!0\)\)`, 'g'));
+  source = replace(source, advanceEpisode, advanceEpisode.replace(`(${nextAction}(`, `(yytvNextStart=${nextAction}(`));
+  const [cleanup, cleanupResult] = matchRenderer(source, new RegExp(
+    String.raw`await ${released.replaceAll('$','\\$')},window\.electronAPI\.cleanupWatchedEpisode\([\w$]+,[\w$]+\)\.then\(async ([\w$]+)=>\{`, 'g'));
+  source = replace(source, cleanup, 'await yytvNextStart,' + cleanup);
+  const [refresh, refreshStats, loadEpisodes] = matchRenderer(source,
+    /,([\w$]+)\(\),([\w$]+)\(([\w$]+)\);const [\w$]+=await window\.electronAPI\.compatCacheStatus\(\)/g);
+  source = replace(source, refresh, refresh.replace(`,${refreshStats}(),${loadEpisodes}(`,
+    `;if (${embedded} && !${cleanupResult}.count) return;
+    ${refreshStats}();if (!${embedded}) ${loadEpisodes}(`));
   const [activate] = matchRenderer(source, new RegExp(
     String.raw`\b${request.replaceAll('$','\\$')}\.streamId=${response.replaceAll('$','\\$')}\.streamId,${request.replaceAll('$','\\$')}\.codec=${response.replaceAll('$','\\$')}\.codec,${request.replaceAll('$','\\$')}\.prepared=!0`, 'g'));
-  source = replace(source, activate, `const yytvNextVideo = yytvStandbyVideo.current;
-    if (${prefetched} && yytvWarmRequest.current === ${prefetched}) {
-      const current = ${activeVideo}.current;
-      const owner = current?.ownerDocument;
-      if (current && ${seek} === 0 && yytvNextVideo?.ownerDocument === owner &&
-          owner.pictureInPictureElement !== current && owner.fullscreenElement !== current &&
-          yytvNextVideo.currentSrc === ${response}.url && yytvNextVideo.readyState >= 3 && !yytvNextVideo.error) {
-        yytvPromotion.current = { video: yytvNextVideo, focus: owner.activeElement === current };
+  source = replace(source, activate, `if (${prefetched} && yytvWarmRequest.current === ${prefetched}) {
+      const standby = yytvStandbyFor(${prefetched}, ${response}.url, ${seek});
+      if (standby) {
+        const current = ${activeVideo}.current;
+        yytvPromotion.current = { video: standby, focus: standby.ownerDocument.activeElement === current };
         setYytvVideoSlot(slot => 1 - slot);
       }
       yytvClearStandby();
     }
+    ${request}.yytvUsingPrefetch = ${embedded} && !!${prefetched} && !yytvRetryPrepared;
     ${activate}`);
 
-  const [, holdingFrame, frameWaiting] = matchRenderer(source,
+  const [, holdingFrame] = matchRenderer(source,
     /&&([\w$]+)&&([\w$]+)&&![\w$]+&&![\w$]+&&![\w$]+&&[\w$]+\.jsxs\("div",\{className:"compat-overlay",role:"status",children:\[[^;]{0,350}?"正在等待新画面…"/g);
   const [, setHolding] = matchRenderer(source, new RegExp(
     String.raw`\[${holdingFrame.replaceAll('$','\\$')},([\w$]+)\]=${react.replaceAll('$','\\$')}\.useState\(!1\)`, 'g'));
   const [loadingOverlay, canPlay] = matchRenderer(source,
     /([\w$]+)&&[\w$]+&&![\w$]+&&[\w$]+\.jsxs\("div",\{className:"compat-overlay",role:"status",children:\[[\w$]+\.jsx\([\w$]+,\{size:26,className:"spin"\}\),[\w$]+\.jsx\("p",\{children:[\w$]+\("正在加载视频…"\)/g);
-  source = replace(source, loadingOverlay, `${canPlay}&&(!${holdingFrame}||${frameWaiting}||!${active}.current?.yytvPreparedResult)${loadingOverlay.slice(canPlay.length)}`);
+  const quiet = `${active}.current?.yytvEpisodeHandoff`;
+  source = replace(source, loadingOverlay, `!${quiet}&&${loadingOverlay}`);
+  const [placeholder, playbackError] = matchRenderer(source,
+    /![\w$]+&&[\w$]+\.jsx\("div",\{className:`player-placeholder\$\{[\w$]+&&!([\w$]+)\?" player-placeholder-over-frame":""\}`/g);
+  source = replace(source, placeholder, placeholder.replace('&&', `&&(!${quiet} || ${playbackError})&&`));
+
+  const [onWaiting, version, mediaVersion] = matchRenderer(source,
+    /onWaiting:\(\)=>\{[\w$]+&&([\w$]+)===([\w$]+)\.current&&[\w$]+\(!0\)\}/g);
+  source = replace(source, onWaiting, onWaiting.replace('()=>', 'yytvWaitingEvent=>').replace(`${version}===${mediaVersion}.current&&`,
+    `${version}===${mediaVersion}.current&&(!${embedded} || (yytvWaitingEvent.currentTarget === ${activeVideo}.current &&
+      yytvWaitingEvent.currentTarget.currentSrc === ${videoUrl} && !yytvWaitingEvent.currentTarget.ended && yytvWaitingEvent.currentTarget.readyState < 3))&&`));
 
   const [, , volume, muted] = matchRenderer(source,
     /([\w$]+)\.volume=([\w$]+)\.current,\1\.muted=([\w$]+)\.current,[^()]+\)\)return;const [\w$]+=[\w$]+\.current;[\w$]+\.current=\{source:/g);
+  const [recovery, retryFlag, mediaEvent] = matchRenderer(source,
+    /([\w$]+)\.current=!([\w$]+)\.currentTarget\.paused;const ([\w$]+)=\([\w$]+=[\w$]+\.currentTarget\.error\)==null\?void 0:[\w$]+\.code,/g);
+  const [, reconnectName] = matchRenderer(source, /if\([\w$]+&&([\w$]+)\(\)\)return;const [\w$]+=\[3,4\]\.includes\([\w$]+\)/g);
+  const [, selectedIndex] = matchRenderer(source, new RegExp(
+    String.raw`function ${reconnectName.replaceAll('$','\\$')}\(\)\{var [\w$]+;const [\w$]+=` + '`' + String.raw`\$\{[\w$]+\}:\$\{([\w$]+)\}` + '`', 'g'));
+  const [, startOnline, position, loaded, autoplay] = matchRenderer(source, new RegExp(
+    String.raw`([\w$]+)\(${selectedIndex.replaceAll('$','\\$')},([\w$]+)\(\),!0,([\w$]+)\.current\?!\3\.current\.element\.paused:([\w$]+)\.current,[\w$]+\),!0\)`, 'g'));
+  source = replace(source, recovery, recovery.replace(`${retryFlag}.current=!${mediaEvent}.currentTarget.paused;`,
+    `if (yytvRecoverPrefetch(${mediaEvent}.currentTarget)) return;
+    ${retryFlag}.current = ${loaded}.current?.played ? !${mediaEvent}.currentTarget.paused : ${autoplay}.current;
+    `));
   const [metadataDeclaration] = matchRenderer(source, new RegExp(
     String.raw`const ${metadata.replaceAll('$','\\$')}=[\w$]+=>\{const [\w$]+=[\w$]+\.currentTarget;`, 'g'));
-  source = replace(source, metadataDeclaration, `${react}.useLayoutEffect(() => {
+  source = replace(source, metadataDeclaration, `const yytvRecoverPrefetch = video => {
+    const request = ${active}.current;
+    if (!request?.yytvUsingPrefetch || ![2, 3, 4].includes(video.error?.code)) return false;
+    request.yytvUsingPrefetch = false;
+    ${startOnline}(${selectedIndex}, ${position}(), true, ${autoplay}.current, request.qualityIndex ?? 0);
+    return true;
+  };
+  ${react}.useLayoutEffect(() => {
     const promoted = yytvPromotion.current;
     if (!promoted) return;
     yytvPromotion.current = null;
     const current = ${activeVideo}.current;
-    if (!${canPlay} || current !== promoted.video || current.currentSrc !== ${videoUrl}) return;
+    if (!${canPlay} || current !== promoted.video || current.getAttribute("src") !== ${videoUrl}) return;
+    if (current.error && yytvRecoverPrefetch(current)) return;
     current.volume = ${volume}.current;
     current.muted = ${muted}.current;
-    ${metadata}({ currentTarget: current });
-    if (current.readyState >= 2) ${setHolding}(false);
+    if (current.readyState >= 1 && current.currentSrc === ${videoUrl}) ${metadata}({ currentTarget: current });
+    if (current.currentSrc === ${videoUrl} && current.readyState >= 3 && current.videoWidth && !current.seeking) ${setHolding}(false);
     if (promoted.focus) current.focus({ preventScroll: true });
   }, [yytvVideoSlot, ${videoUrl}, ${canPlay}]);
   ${metadataDeclaration}`);
 
+  const [update, prepareNext] = matchRenderer(source, /onTimeUpdate:([\w$]+),onPlay:/g);
+  source = replace(source, update, `onTimeUpdate:event => {
+    ${prepareNext}(event);
+    const media = ${loadedMedia}.current;
+    if (${active}.current && media?.version === ${mediaVersion}.current && media.element === event.currentTarget &&
+        event.currentTarget.currentSrc === ${videoUrl} && event.currentTarget.currentTime >= 1) {
+      ${active}.current.yytvEpisodeHandoff = false;
+    }
+  },onPlay:`);
+  const [onlineSelection, selectionCall] = matchRenderer(source, new RegExp(
+    String.raw`(${startOnline.replaceAll('$','\$')}\([\w$]+,[\w$]+,!1,[\w$]+\));return(?=\}[\w$]+\.current=null;const [\w$]+=)`, 'g'));
+  source = replace(source, onlineSelection, `return ${selectionCall}`);
+  const [video, jsx, element, props] = matchRenderer(source, playerVideo);
   // Keep each keyed video mounted so promotion retains its decoded frame and media session.
   return replace(source, video, `((playerProps) => !${embedded} || ${software}
     ? ${jsx}.jsx(${element}, playerProps)
-    : [0,1].map(slot => ${jsx}.jsx(${element}, slot === yytvVideoSlot ? playerProps : {
+    : [0,1].map(slot => ${jsx}.jsx(${element}, slot === yytvVideoSlot ? { ...playerProps, preload: "auto" } : {
         ref: yytvStandbyVideo, crossOrigin: "anonymous", src: yytvWarmUrl || undefined,
         preload: yytvWarmUrl ? "auto" : "none", muted: true, disablePictureInPicture: true,
         tabIndex: -1, "aria-hidden": true, className: "yy-short-standby-video",
@@ -1329,6 +1514,7 @@ function adaptPlayerRenderer(source) {
   source = adaptAccountPlaybackRenderer(source);
   source = adaptAccountProgressRenderer(source);
   source = adaptCachedHandoff(adaptFrameHandoff(source));
+  source = adaptEpisodeSelectionHandoff(source);
   source = disableFloatingFullscreen(source);
   const embedded = 'document.documentElement.classList.contains("yytv-embedded-player")';
   source = adaptFullscreenPlaybackInfo(source, embedded);
@@ -1433,9 +1619,6 @@ function adaptPlayerRenderer(source) {
   const [localQuality, currentQualityRule] = matchRenderer(source,
     /\.fileUrl&&\([\w$]+\|\|[\w$]+\([\w$]+,[\w$]+\)!==[\w$]+\.current\)&&\(([^()]+\([^()]+\)\|\|![\w$]+\([^()]+\))\)/g);
   source = replace(source, localQuality, localQuality.replace(currentQualityRule, `${embedded}||${currentQualityRule}`));
-  const [stream, streamingQualities] = matchRenderer(source,
-    /prepareOnlinePlay\(\{requestId:[\w$]+\.requestId,vid:[\w$]+\.vid,seriesId:[\w$]+,vidIndex:[\w$]+,quality:([\w$]+)\[[\w$]+\],force:[\w$]+\}\)/g);
-  source = replace(source, stream, stream.slice(0, -2) + `,yytvAutoQuality:${streamingQualities}.length>1})`);
   source = adaptPlaybackCopy(adaptAutomaticQualityRenderer(source), embedded);
   const [prefetch, prefetchJob, prefetchQualities] = matchRenderer(source,
     /prepareOnlinePlay\(\{requestId:([\w$]+)\.requestId,vid:\1\.vid,seriesId:\1\.seriesId,vidIndex:\1\.vidIndex,quality:([\w$]+)\[[\w$]+\],prefetch:[\w$]+\.current!==\1\}\)/g);
@@ -1500,7 +1683,10 @@ ipcMain.handle('search-resolve', async (event, seriesId, offlineEpisode) => {`);
     }
     if (local?.entry) session.cacheKey = local.key;
     let entry = local?.entry || (local === undefined ? onlineCache.get(key) : null), cached = !!entry;`);
-  return replace(source, '    const result = await deleteEpisodeFile(sid, idx, autoDeleteCheck);', `    const entry = seriesRegistry.find(row => String(row.series_id) === sid);
+  return replace(source, '    const result = await deleteEpisodeFile(sid, idx, autoDeleteCheck);', `    if (![...onlineCache.values()].some(matches) && !compatFiles.some(file => fs.existsSync(file))) {
+      return { success: true, count: 0, freed: 0, skipped: true };
+    }
+    const entry = seriesRegistry.find(row => String(row.series_id) === sid);
     if (collectSeriesEpisodeFiles(sid, entry?.series_title || '').ordered.some(row => row.vid_index === idx)) {
       return { success: true, count: 0, freed: 0, skipped: true };
     }
@@ -1837,6 +2023,10 @@ function hideStandaloneUpdateControls(source) {
 }
 
 function embed(source) {
+  source = replace(source, '      resume: payload?.resume === true,\n    },\n  });',
+    '      resume: payload?.resume === true,\n      episodeOnly: payload?.episodeOnly === true,\n    },\n  });');
+  source = replace(source, '  return navigateToPlayer({ seriesId, vidIndex, resume: payload?.resume === true });',
+    '  return navigateToPlayer({ seriesId, vidIndex, resume: payload?.resume === true, episodeOnly: payload?.episodeOnly === true });');
   source = replace(source, '    cache_next_episode: true,', '    cache_next_episode: false,');
   source = replace(source, '    auto_delete_watched: false,', '    auto_delete_watched: true,');
   source = replace(source, "{ success: false, error: '该集仍在播放或准备，稍后再清理' }",

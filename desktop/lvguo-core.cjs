@@ -13,11 +13,10 @@ function mediaError(status) {
   return Object.assign(new Error(text), { mediaStatus: status });
 }
 
-function requestMedia(url, token, method, range, signal, prefetched = false) {
+function requestMedia(url, token, method, range, signal) {
   return new Promise((resolve, reject) => {
     const headers = { 'x-yytv-media-token': token };
     if (range) headers.range = range;
-    if (prefetched) headers['x-yytv-prefetched'] = '1';
     const request = http.get(url, { method, agent: false, headers, signal }, resolve);
     request.once('error', reject);
     request.setTimeout(30_000, () => request.destroy(mediaError()));
@@ -134,7 +133,7 @@ class LvguoCore {
     response.resume();
     const size = Number(/^bytes 0-0\/(\d+)$/.exec(response.headers['content-range'])?.[1]);
     if (response.statusCode !== 206 || !Number.isSafeInteger(size) || size < 1) throw mediaError(response.statusCode);
-    return { child, url, size, codec, prefetched: prefetch, quality: data.shortSide >= 1080 ? '1080p' : data.shortSide >= 720 ? '720p' : 'auto' };
+    return { child, url, size, codec, quality: data.shortSide >= 1080 ? '1080p' : data.shortSide >= 720 ? '720p' : 'auto' };
   }
 
   async offline(file, size, method, range, signal, onClose) {
@@ -168,7 +167,7 @@ class LvguoCore {
 
   async stream(entry, method, range, signal, onClose) {
     if (entry.child !== this.child) throw mediaError();
-    const media = await requestMedia(entry.url, entry.child.token, method, range, signal, method === 'GET' && entry.prefetched);
+    const media = await requestMedia(entry.url, entry.child.token, method, range, signal);
     const { statusCode, headers } = media;
     const size = statusCode === 206 ? Number(/\/(\d+)$/.exec(headers['content-range'])?.[1]) : Number(headers['content-length']);
     if (statusCode === 416) {

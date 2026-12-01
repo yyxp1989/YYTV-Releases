@@ -1,7 +1,7 @@
 {
   "name": "yytv-desktop",
   "productName": "YYTV",
-  "version": "3.4.3",
+  "version": "3.4.4",
   "description": "YYTV for macOS Apple Silicon",
   "main": "main.cjs",
   "author": "LibreTV contributors",

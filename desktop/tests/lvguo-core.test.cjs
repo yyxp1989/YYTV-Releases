@@ -32,8 +32,7 @@ const server = http.createServer((req, res) => {
   if (req.headers['x-yytv-media-token'] !== process.env.YYTV_LVGUO_MEDIA_TOKEN) {
     res.writeHead(403).end(); return;
   }
-  const expectCachedHead = req.method === 'GET' && req.url === '/media/4.mp4';
-  if ((req.headers['x-yytv-prefetched'] === '1') !== expectCachedHead) {
+  if (req.headers['x-yytv-prefetched']) {
     res.writeHead(400).end(); return;
   }
   const [, start, end] = /bytes=(\\d+)-(\\d+)/.exec(req.headers.range);
