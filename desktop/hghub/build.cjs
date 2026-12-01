@@ -3,7 +3,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { DOCK_POLICY, prepareAgent } = require('./agent.cjs');
 
-const PIN = '71a42c081f6f46f9e2c6fa7766dc4e1b890808d2';
+const PIN = '0935b59d46c7b664935591cbf0d839c2a7b20e67';
 const RELEASES = 'https://github.com/zxsos/HGhubX/releases';
 const GIT = 'https://github.com/zxsos/HGhubX.git';
 
@@ -38,7 +38,13 @@ async function build(output, revision = PIN) {
     await replace(work, 'src-tauri/src/lib.rs', 'macos_titlebar::create_main_window(app)?;', 'embed_bridge::setup(app)?;');
     await replace(work, 'src-tauri/src/lib.rs', 'api::platform::app_boot,', 'api::platform::app_boot,\n            embed_bridge::embed_ready,\n            embed_bridge::embed_reply,');
     // Tao applies its default regular policy before the Tauri setup hook runs.
-    await replace(work, 'src-tauri/src/lib.rs', 'tauri::Builder::default()', 'let mut app = tauri::Builder::default()');
+    const builder = await fs.readFile(path.join(tauriDir, 'src/lib.rs'), 'utf8');
+    if (builder.includes('    builder\n        .plugin(tauri_plugin_clipboard_manager::init())')) {
+      await replace(work, 'src-tauri/src/lib.rs', '    builder\n        .plugin(tauri_plugin_clipboard_manager::init())',
+        '    let mut app = builder\n        .plugin(tauri_plugin_clipboard_manager::init())');
+    } else {
+      await replace(work, 'src-tauri/src/lib.rs', 'tauri::Builder::default()', 'let mut app = tauri::Builder::default()');
+    }
     await replace(work, 'src-tauri/src/lib.rs', '.run(tauri::generate_context!())\n        .expect("error while running tauri application");',
       '.build(tauri::generate_context!())\n        .expect("error while building tauri application");\n    app.set_activation_policy(tauri::ActivationPolicy::Accessory);\n    app.run(|_, _| {});');
     await replace(work, 'src-tauri/Cargo.toml', '[dependencies]', '[dependencies]\nhyper = { version = "1", features = ["server", "http1"] }\nhttp-body-util = "0.1"\n');
