@@ -1,7 +1,9 @@
 'use client';
 import { isAnimeEpisodeReference, isAnimeOnlySource, sourcesForKind, type SourceMediaKind } from './source-policy';
 import type { SyncRequest, SyncResponse } from './user-sync-model';
-import type { PlaybackProbe, SourceCheckResult, SourceCheckTarget } from './types';
+import type { HgTagGroup, PlaybackProbe, SourceCheckResult, SourceCheckTarget } from './types';
+import type { HgRankEntry, HgRankingKind } from './hg-rankings';
+import type { HgPlaybackResult } from './hg-mapping';
 import type { CatalogFilters, CatalogResponse, BangumiScheduleResponse, MonthlyAnimeResponse, RatingResponse, RecommendItem, RecommendKind } from './recommend-catalog';
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
@@ -161,11 +163,24 @@ export const api = {
     return searchStream(wd, sources, filterAdult, onSource, signal, kind, includeBackups);
   },
 
-  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal) =>
+  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal, hgTag?: string) =>
     request<SearchResponse>('/api/search', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page }), signal,
+      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page, hgTag }), signal,
     }),
+
+  adultTagGroups: (sources: SourceConfig[], signal?: AbortSignal) =>
+    request<HgTagGroup[]>('/api/hg/tags', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sources), signal,
+    }),
+
+  adultRanking: (source: SourceConfig, kind: HgRankingKind, signal?: AbortSignal) =>
+    request<HgRankEntry[]>('/api/hg/ranks', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, source }), signal,
+    }),
+
+  hgPlayback: (reference: string, signal: AbortSignal, fresh = false) =>
+    request<HgPlaybackResult>(fresh ? `${reference}&fresh=1` : reference, { signal, cache: 'no-store' }),
 
   detail: (id: string, source: SourceConfig, signal?: AbortSignal, kind?: SourceMediaKind, fresh = false) => {
     const sp = new URLSearchParams({ id, source: JSON.stringify(source) });

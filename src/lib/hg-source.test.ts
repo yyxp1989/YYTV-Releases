@@ -65,7 +65,7 @@ describe('hg.json 插件包解析', () => {
     expect(isHgSource({ key: 'k', name: 'n', url: 'https://x/hg.json' })).toBe(false);
   });
 
-  it('当前黄果包把成人视频频道和原创都归入成人片库', () => {
+  it('当前黄果包把成人视频频道和原创都归入 H 分页', () => {
     const fixture = packageFixture();
     fixture.manifest.catalog.channels = [
       { id: 'ai-duanju', label: 'AI成人短剧', kind: 'video' },

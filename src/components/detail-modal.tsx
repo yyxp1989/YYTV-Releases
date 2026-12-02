@@ -7,12 +7,13 @@ import { useQuery } from '@tanstack/react-query';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { knownMediaKind } from '@/lib/history-catalog';
 import { NO_MATCHING_VOD_SOURCES } from '@/lib/vod-source-tags';
-import { MAX_SEARCH_SOURCES, sourceSupportsKind, sourcesForKind } from '@/lib/source-policy';
+import { sourceSupportsKind, sourcesForKind } from '@/lib/source-policy';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceConfig, VideoDetail, VideoInfo } from '@/lib/types';
 import { aggregateResults, catalogYear, matchingCandidates, sameTitle, type AggregatedGroup } from '@/lib/catalog';
 import { choosePlayback, savePlaybackContext } from '@/lib/auto-playback';
-import { buildWatchUrl } from '@/lib/utils';
+import { buildWatchUrl, formatTime } from '@/lib/utils';
+import { captureAdultBrowsePosition } from '@/lib/adult-navigation';
 import { formatRemarks } from '@/lib/remarks';
 import { SmartImage } from './smart-image';
 import { useAppStore, resolveSource } from '@/lib/store';
@@ -44,7 +45,7 @@ interface DetailProgress {
  * 剧集点击 → /watch 路由（URL 携带定位参数，可分享、可后退）。
  */
 
-export function DetailModal({ item: initialItem, candidates, lookupTitle, recommendation, catalogKind, sources, automatic = true, navigationKey, onClose, onPlaybackStart }: {
+export function DetailModal({ item: initialItem, candidates, lookupTitle, recommendation, catalogKind, sources, automatic = true, navigationKey, onClose, onPlaybackStart, onSelectHgTag }: {
   item: SearchResultItem | null;
   candidates?: SearchResultItem[];
   lookupTitle?: string;
@@ -55,6 +56,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   navigationKey?: string;
   onClose: () => void;
   onPlaybackStart?: () => void;
+  onSelectHgTag?: (tag: string) => void;
 }) {
   const store = useAppStore();
   const mediaKind = recommendation?.kind || catalogKind || knownMediaKind(inferFollowKind(initialItem?.typeName));
@@ -131,9 +133,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     if (!open) { setDetail(null); setResolvedItem(null); setError(''); return; }
     const controller = new AbortController();
     const signal = controller.signal;
-    const eligible = sourcesForKind(sources || [], mediaKind);
-    const searchSources = eligible.slice(0, MAX_SEARCH_SOURCES);
-    const eligibleKeys = new Set(eligible.map(source => source.key));
+    const searchSources = sourcesForKind(sources || [], mediaKind);
+    const eligibleKeys = new Set(searchSources.map(source => source.key));
     const isEligible = (candidate: SearchResultItem) => {
       if (sources && !eligibleKeys.has(candidate.sourceKey)) return false;
       const source = resolveSource(useAppStore.getState(), candidate.sourceKey, { url: candidate.sourceUrl, name: candidate.sourceName });
@@ -184,7 +185,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
         }
         signal.throwIfAborted();
         const hasPreferredSources = searchSources.some(source => source.preferred === true);
-        if (hasPreferredSources && automatic && !manualItem && !lookupTitle && initialItem && !matches.some(candidate => resolveSource(useAppStore.getState(), candidate.sourceKey, { url: candidate.sourceUrl })?.preferred === true)) {
+        if (!inAdult && hasPreferredSources && automatic && !manualItem && !lookupTitle && initialItem && !matches.some(candidate => resolveSource(useAppStore.getState(), candidate.sourceKey, { url: candidate.sourceUrl })?.preferred === true)) {
           try {
             const result = await lookup(initialItem.name, '查找优先源');
             const fresh = matchingCandidates(result.list, initialItem.name, recommendation?.year || initialItem.year);
@@ -194,7 +195,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
         matches = matches.filter(isEligible);
         if (!matches.length && title && hasPreferredSources) matches = match((await lookup(title, '查找其他已绑定的源', true)).list).filter(isEligible);
         signal.throwIfAborted();
-        const groups = aggregateResults(matches);
+        const groups = aggregateResults(matches, { separateSameSourceTitles: inAdult });
         if (groups.length > 1 && !version) { setVersions(groups); return; }
         const selected = version ? groups.find((group) => group.key === version) : groups[0];
         const list = selected?.items || [];
@@ -252,7 +253,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
       }
     })();
     return () => { controller.abort(); selectionAbort.current?.abort(); };
-  }, [open, initialItem, candidates, lookupTitle, recommendation, sources, store.yellowFilter, mediaKind, version, manualItem, retry, automatic]);
+  }, [open, initialItem, candidates, lookupTitle, recommendation, sources, store.yellowFilter, mediaKind, inAdult, version, manualItem, retry, automatic]);
 
   useEffect(() => {
     if (!open) return;
@@ -354,6 +355,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
       if (item.year) sp.set('year', item.year);
       if (targetLabel) sp.set('episode', targetLabel);
       sp.set('count', String(detail.episodes.length));
+      if (inAdult && pathname === '/adult') sp.set('returnTo', captureAdultBrowsePosition());
       if (!inAdult) void addSearchHistory(item.name).catch(() => {});
       onClose();
       onPlaybackStart?.();
@@ -372,12 +374,29 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
 
   // 备注与卡片同源，同样归一化，避免同一部剧在两处显示不同文案
   const remarks = formatRemarks(info?.remarks || item.remarks);
+  const catalogHg = !info || info.sourceKey === item.sourceKey ? item.hgMetadata : undefined;
+  const hg = info?.hgMetadata ?? catalogHg;
+  const tags = [...new Set([...(hg?.tags ?? []), ...(catalogHg?.tags ?? [])])];
+  const lastEpisodeDate = hg?.lastEpisodeDate ?? catalogHg?.lastEpisodeDate;
+  const finishState = info?.isEnd ?? item.isEnd;
+  const hgStatus = finishState === true ? '已完结' : finishState === false ? ['更新中', remarks].filter(Boolean).join(' · ') : remarks;
+  const counts = hg?.counts ?? catalogHg?.counts;
+  const stats = [
+    ['热度', counts?.popularity], ['播放', counts?.plays ?? catalogHg?.counts?.plays], ['点赞', counts?.likes],
+    ['收藏', counts?.collections], ['评论', counts?.comments],
+  ].filter((row): row is [string, number] => typeof row[1] === 'number');
+  const sourceScore = hg?.score ?? catalogHg?.score;
+  const displayTotal = episodeTotal ?? (hg ? info?.totalEpisodes ?? item.totalEpisodes : undefined);
   const metaRows = [
     (info?.year || item.year || recommendation?.year) && ['年份', info?.year || item.year || recommendation?.year],
     (info?.area || item.area || recommendation?.regions.join(' / ')) && ['地区', info?.area || item.area || recommendation?.regions.join(' / ')],
     (info?.typeName || item.typeName || recommendation?.genres.join(' / ')) && ['类型', info?.typeName || item.typeName || recommendation?.genres.join(' / ')],
-    episodeTotal && followIdentity.kind !== 'movie' && ['总集数', `共 ${episodeTotal} 集`],
-    remarks && ['状态', remarks],
+    displayTotal && followIdentity.kind !== 'movie' && ['总集数', `共 ${displayTotal} 集`],
+    (hg ? hgStatus : remarks) && ['状态', hg ? hgStatus : remarks],
+    hg?.author && ['创作者', hg.author],
+    hg?.createdDate && ['收录日期', hg.createdDate],
+    lastEpisodeDate && ['最近更新', lastEpisodeDate],
+    hg?.durationSeconds && ['参考时长', formatTime(hg.durationSeconds)],
   ].filter(Boolean) as [string, string][];
   const singleResource = detail?.episodes.length === 1;
   const firstFeatureIndex = detail?.episodeLabels?.findIndex((label) => !isPreviewLabel(label)) ?? 0;
@@ -409,10 +428,17 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
                 <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
               ))}</dl>}
               <div className="detail-ratings" data-rating-key={ratings.items[0]?.ratingKey}>
+                {sourceScore !== undefined && <span>片源评分 <strong>{sourceScore.toFixed(1)}</strong></span>}
                 {ratedRecommendation?.doubanRating != null && <span>豆瓣 <strong>{ratedRecommendation.doubanRating.toFixed(1)}</strong></span>}
                 {ratedRecommendation?.imdbRating != null && <span>IMDb <strong>{ratedRecommendation.imdbRating.toFixed(1)}</strong></span>}
                 {ratedRecommendation?.bangumiRating != null && <span>Bangumi <strong>{ratedRecommendation.bangumiRating.toFixed(1)}</strong></span>}
               </div>
+              {(tags.length > 0 || hg?.original || hg?.hot) && <div className="detail-hg-tags" role="group" aria-label="片目标签">
+                {hg?.original && <span className="tag bg-chip text-muted">原创</span>}
+                {hg?.hot && <span className="tag bg-chip text-muted">热门</span>}
+                {tags.map(tag => onSelectHgTag ? <button type="button" key={tag} className="btn-ghost btn-sm" onClick={() => onSelectHgTag(tag)}>{tag}</button>
+                  : <span key={tag} className="tag bg-chip text-muted">{tag}</span>)}
+              </div>}
               <div className="detail-actions">
                 {!error && versions.length === 0 && <button className="detail-play" disabled={!detail || loading || selecting !== null}
                   onClick={() => void play(primaryIndex)}>
@@ -439,9 +465,14 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
             <span className="detail-disclosure-heading">剧情简介</span>
             <p className="detail-synopsis-full" role="status">{synopsisPending || loading ? '正在获取简介…' : '暂无剧情简介'}</p>
           </section>}
-          {(info?.director || info?.actor) && <details className="detail-disclosure detail-credits">
+          {(info?.director || info?.actor || item.actor) && <details className="detail-disclosure detail-credits">
             <summary tabIndex={0}><span className="detail-disclosure-heading">演职人员 <Icon name="chevronDown" className="w-4 h-4" /></span></summary>
-            <dl>{info.director && <div><dt>导演</dt><dd>{info.director}</dd></div>}{info.actor && <div><dt>主演</dt><dd>{info.actor}</dd></div>}</dl>
+            <dl>{info?.director && <div><dt>导演</dt><dd>{info.director}</dd></div>}{(info?.actor || item.actor) && <div><dt>主演</dt><dd>{info?.actor || item.actor}</dd></div>}</dl>
+          </details>}
+
+          {stats.length > 0 && <details className="detail-disclosure detail-credits">
+            <summary><span className="detail-disclosure-heading">片源数据 <Icon name="chevronDown" className="w-4 h-4" /></span></summary>
+            <dl>{stats.map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count.toLocaleString('zh-CN')}</dd></div>)}</dl>
           </details>}
 
           {pool.length > 0 && <details className="detail-disclosure detail-source-options">
@@ -490,10 +521,14 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
                   const realIndex = reversed ? detail.episodes.length - 1 - index : index;
                   const label = detail.episodeLabels?.[realIndex] || `第 ${realIndex + 1} 集`;
                   const number = episodeNumbers[realIndex];
+                  const displayNumber = number ?? realIndex + 1;
+                  const accessibleLabel = inAdult ? `第 ${displayNumber} 集` : label;
+                  const duration = inAdult ? detail.episodeDurations?.[realIndex] : undefined;
                   const watched = manualMark !== null && number !== undefined && (!markedEpisodeNumbers || markedEpisodeNumbers.has(number));
                   return <button type="button" key={realIndex} className="detail-episode" disabled={selecting !== null}
-                    aria-label={watched ? `${label} · 已看完` : undefined} data-completed={watched ? '' : undefined} onClick={() => void play(realIndex)}>
-                    {label}
+                    aria-label={watched ? `${accessibleLabel} · 已看完` : inAdult ? accessibleLabel : undefined}
+                    title={duration ? `${accessibleLabel} · ${formatTime(duration)}` : undefined} data-completed={watched ? '' : undefined} onClick={() => void play(realIndex)}>
+                    {inAdult ? displayNumber : label}
                   </button>;
                 })}</div>
               </>}

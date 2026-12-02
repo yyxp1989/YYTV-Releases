@@ -29,6 +29,10 @@ function hmac(payload: string): string {
   return crypto.createHmac('sha256', getSecret()).update(payload).digest('hex');
 }
 
+export function signHgCoverPayload(payload: string): string {
+  return hmac(`hg-cover:${payload}`);
+}
+
 /** 生成签名会话 token：`<expiresAtMs>.<hmac>` */
 export function signSession(): { token: string; expiresAt: number } {
   const expiresAt = Date.now() + SESSION_TTL_MS;

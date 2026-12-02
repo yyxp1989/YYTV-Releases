@@ -24,7 +24,7 @@ export function sameTitle(a: string, b: string): boolean {
 }
 
 /** 标点不同属于同一片名；年份和季数仍区分翻拍与续集，缺失年份不另造一部。 */
-export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
+export function aggregateResults(list: SearchResultItem[], options?: { separateSameSourceTitles?: boolean }): AggregatedGroup[] {
   const buckets = new Map<string, SearchResultItem[]>();
   const seen = new Set<string>();
   for (const item of list) {
@@ -42,17 +42,20 @@ export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
     const partitions = years.length > 1
       ? [...years.map((year) => items.filter((item) => catalogYear(item.year) === year)), items.filter((item) => !catalogYear(item.year))]
       : [items];
-    for (const matches of partitions.filter((part) => part.length > 0)) {
-      const year = matches.map((item) => catalogYear(item.year)).find(Boolean);
-      groups.push({
-        key: `${title}|${year || ''}`,
-        name: matches.find((item) => /[·：:]/.test(item.name))?.name || matches[0].name,
-        year,
-        typeName: matches.find((item) => item.typeName)?.typeName,
-        pic: matches.find((item) => item.pic)?.pic,
-        remarks: inferGroupRemarks(matches.map((item) => item.remarks)),
-        items: matches,
-      });
+    for (const partition of partitions.filter(part => part.length > 0)) {
+      const ambiguous = options?.separateSameSourceTitles && new Set(partition.map(item => item.sourceKey)).size < partition.length;
+      for (const matches of ambiguous ? partition.map(item => [item]) : [partition]) {
+        const year = matches.map((item) => catalogYear(item.year)).find(Boolean);
+        groups.push({
+          key: ambiguous ? JSON.stringify([title, year, matches[0].sourceKey, matches[0].vodId]) : `${title}|${year || ''}`,
+          name: matches.find((item) => /[·：:]/.test(item.name))?.name || matches[0].name,
+          year,
+          typeName: matches.find((item) => item.typeName)?.typeName,
+          pic: matches.find((item) => item.pic)?.pic,
+          remarks: inferGroupRemarks(matches.map((item) => item.remarks)),
+          items: matches,
+        });
+      }
     }
   }
   return groups;

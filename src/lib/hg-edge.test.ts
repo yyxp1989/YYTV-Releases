@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createECDH, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { hkdfSync } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hgDetail, hgHome, hgPlayback, hgSearch } from './hg-edge';
 import { hgPlaybackResult } from './hg-mapping';
 
@@ -123,6 +123,16 @@ describe('hg-edge（dx150-edge-v1）', () => {
     const list = await hgHome(origin, { page: 1, size: 6 });
     expect(list.items).toHaveLength(1);
     expect(list.items[0].title).toBe('样例短剧');
+  });
+
+  it('流式读取超过上限时取消响应', async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)); }, cancel });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream)));
+    try {
+      await expect(hgHome(origin)).rejects.toThrow('hg 接口响应过大');
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('加密通道取搜索/详情/播放，并复用同一会话', async () => {

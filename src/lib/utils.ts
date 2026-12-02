@@ -1,4 +1,5 @@
 import type { FollowKind } from './following';
+import { isHgCoverReference } from './artwork-url';
 
 export function cn(...classes: (string | false | null | undefined)[]): string {
   return classes.filter(Boolean).join(' ');
@@ -43,6 +44,7 @@ export function buildImageUrl(
   customTemplate: string
 ): string | undefined {
   if (!url) return undefined;
+  if (isHgCoverReference(url)) return url;
   if (mode === 'proxy') return `/api/proxy?url=${encodeURIComponent(url)}`;
   if (mode === 'custom' && customTemplate) {
     return customTemplate.includes('{url}')
@@ -66,6 +68,7 @@ export function buildImageCandidates(
   mode: 'direct' | 'proxy' | 'custom',
   customTemplate: string
 ): string[] {
+  if (url && isHgCoverReference(url)) return [url];
   const built = buildImageUrl(url, mode, customTemplate);
   if (!built || !url) return [];
   const mirrors = url.includes('doubanio.com')

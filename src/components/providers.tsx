@@ -14,6 +14,7 @@ import { GlobalFollowingPanel } from './global-following-panel';
 import { HongguoReservationLoginPrompt } from './hongguo-login';
 import { NativeUpdateLifecycle } from './native-update-lifecycle';
 import { AppUpdateManager } from './app-update-manager';
+import { SourceManagerDrawer } from './source-manager';
 import { BookManager } from './books/book-manager';
 import { BookVerificationDialog } from './books/book-verification-dialog';
 
@@ -60,7 +61,7 @@ export function Providers({ children }: { children: ReactNode }) {
           {/* 仅桌面端常驻：下载事件监听（enqueueDownload）依赖它存在——
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
           <GlobalDownloadManager />
-          <AuthProvider><NativeUpdateLifecycle /><AppUpdateManager /><FollowManager /><GlobalFollowingPanel /><BookManager />{children}<BookVerificationDialog /><HongguoReservationLoginPrompt /></AuthProvider>
+          <AuthProvider><NativeUpdateLifecycle /><AppUpdateManager /><FollowManager /><GlobalFollowingPanel /><BookManager />{children}<SourceManagerDrawer /><BookVerificationDialog /><HongguoReservationLoginPrompt /></AuthProvider>
         </ToastProvider>
       </ThemeProvider>
     </QueryClientProvider>

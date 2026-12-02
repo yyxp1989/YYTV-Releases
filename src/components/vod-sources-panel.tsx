@@ -1,15 +1,17 @@
 'use client';
 
-import { useRef, useState } from 'react';
-import { isAnimeOnlySource, sourceIdentity, withSourcePreference } from '@/lib/source-policy';
+import { useEffect, useRef, useState } from 'react';
+import { isAnimeOnlySource, sourceCheckFingerprint, sourceIdentity, withSourcePreference } from '@/lib/source-policy';
 import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, subKeyPrefix, useAppStore } from '@/lib/store';
-import { BUILT_IN_VOD_TAGS, manualVodTags, matchingSourceCheck, sourceVodTags, vodTagOptions, type VodSourceFilter } from '@/lib/vod-source-tags';
-import type { SourceCheckRecord, SourceConfig } from '@/lib/types';
-import { cn, hostnameOf, validateSourceUrl } from '@/lib/utils';
+import { BUILT_IN_VOD_TAGS, isVodCategoryEnabled, matchingSourceCheck, sourceVodTags, vodTagOptions, type VodSourceFilter } from '@/lib/vod-source-tags';
+import { api } from '@/lib/client-api';
+import { normalizeUrl } from '@/lib/source-list';
+import type { SourceCheckRecord, SourceCheckTarget, SourceConfig } from '@/lib/types';
+import { cn, hostnameOf } from '@/lib/utils';
 import { Dropdown } from './dropdown';
 import { ConfirmDialog } from './confirm-dialog';
 import { Icon } from './icon';
-import { HealthBadge, SearchInput, Switch, ToggleRow } from './settings-shared';
+import { HealthBadge, SearchInput, Switch } from './settings-shared';
 import { EmptyState } from './states';
 import { useToast } from './toast';
 import { useSourceProbe } from './use-source-probe';
@@ -56,9 +58,11 @@ export function VodSourcesPanel() {
   const options = [...vodTagOptions(store.vodSourceTags.names), UNCATEGORIZED];
   const tagNames = new Map(options.map(({ id, name }) => [id, name]));
   const diagnostics = (row: SourceConfig) => matchingSourceCheck(row, store.sourceChecks[row.key]);
-  const manualTags = (row: SourceConfig) => manualVodTags(store.vodSourceTags, sourceIdentity(row.url)).filter(tag => tagNames.has(tag));
-  const manualLabels = (row: SourceConfig) => manualTags(row).flatMap(tag => tagNames.get(tag) ?? []);
-  const kinds = new Map(all.map(row => [row.key, sourceVodTags(row, store.sourceChecks[row.key], manualTags(row))]));
+  const kinds = new Map(all.map(row => [row.key, sourceVodTags(row, store.sourceChecks[row.key], store.vodSourceTags)]));
+  const categoryLabels = (row: SourceConfig) => [...(kinds.get(row.key) ?? [])].flatMap(tag => {
+    const name = tagNames.get(tag);
+    return name ? [{ name, enabled: isVodCategoryEnabled(store.vodSourceTags, sourceIdentity(row.url), tag) }] : [];
+  });
   const unknown = all.filter(row => kinds.get(row.key)?.has('unknown'));
   const classificationKeysSet = new Set(classificationKeys);
   const classificationSources = [...new Map(all.filter(row => classificationKeysSet.has(row.key))
@@ -67,7 +71,7 @@ export function VodSourcesPanel() {
     !isSourceDisabled(store, row.key) && !isInDisabledSubscription(store, row.key);
   const matches = (row: SourceConfig, groupName = '') => {
     const result = diagnostics(row);
-    const labels = [...new Set([...(result?.categories?.map(category => category.name) ?? []), ...manualLabels(row)])];
+    const labels = [...(result?.categories?.map(category => category.name) ?? []), ...categoryLabels(row).map(label => label.name)];
     return (!q || [row.name, row.url, groupName, ...labels].some(value => value.toLowerCase().includes(q))) &&
       (filter === 'all' || filter === 'enabled' && enabled(row) || filter === 'disabled' && !enabled(row) ||
         filter === 'preferred' && row.preferred || filter === 'unchecked' && !result || filter === 'attention' && (!!result && result.status !== 'playable' || isSourceDisabled(store, row.key)));
@@ -120,7 +124,7 @@ export function VodSourcesPanel() {
     const keys = new Set(rows.map(row => row.key));
     const current = useAppStore.getState();
     const waiting = [...current.envSources, ...current.customAPIs].filter(row => keys.has(row.key) &&
-      sourceVodTags(row, current.sourceChecks[row.key], manualVodTags(current.vodSourceTags, sourceIdentity(row.url))).has('unknown'));
+      sourceVodTags(row, current.sourceChecks[row.key], current.vodSourceTags).has('unknown'));
     if (waiting.length) setClassificationKeys(open => open.length ? open : waiting.map(row => row.key));
   };
 
@@ -165,8 +169,9 @@ export function VodSourcesPanel() {
         editable={(!owner || owner.subscription.local === true) && customKeys.has(source.key)}
         blocked={!!source.isAdult && store.yellowFilter && !store.adultPageEnabled} showHealth={isSourceDisabled(store, source.key)}
         result={diagnostics(source)} kind={activeCategory} checking={checks.checking.has(source.key)} testing={!!checks.progress || importBusy}
-        manualLabels={manualLabels(source)} onClassify={() => setClassificationKeys([source.key])}
+        categoryLabels={categoryLabels(source)} onClassify={() => setClassificationKeys([source.key])}
         editing={editing === source.key} onEdit={() => setEditing(source.key)} onStopEdit={() => setEditing('')}
+        onSaved={saved => openClassification([saved])}
         picked={managing ? proposed.has(source.key) : undefined}
         onPick={() => setProposed(current => {
           const next = new Set(current);
@@ -333,12 +338,12 @@ function SourceCategoryTags({ label, rows, kinds, options, active, onSelect }: {
 }
 
 function VodSourceRow({ source, selected, enabled, groupDisabled, groupName, onGroup, editable, blocked, showHealth,
-  result, kind, checking, testing, editing, picked, manualLabels, onClassify, onPick, onEdit, onStopEdit, onTest }: {
+  result, kind, checking, testing, editing, picked, categoryLabels, onClassify, onPick, onEdit, onStopEdit, onSaved, onTest }: {
   source: SourceConfig; selected: boolean; enabled: boolean; groupDisabled: boolean; groupName?: string; onGroup: () => void;
   editable: boolean; blocked: boolean; showHealth: boolean;
   result?: SourceCheckRecord; kind: Kind; checking: boolean; testing: boolean; editing: boolean; picked?: boolean;
-  manualLabels: string[]; onClassify: () => void;
-  onPick: () => void; onEdit: () => void; onStopEdit: () => void; onTest: () => void;
+  categoryLabels: { name: string; enabled: boolean }[]; onClassify: () => void;
+  onPick: () => void; onEdit: () => void; onStopEdit: () => void; onSaved: (saved: SourceConfig) => void; onTest: () => void;
 }) {
   const { toast } = useToast();
   const remove = () => {
@@ -348,13 +353,8 @@ function VodSourceRow({ source, selected, enabled, groupDisabled, groupName, onG
       toast(ok ? '已恢复' : '此源已重新添加', ok ? 'success' : 'warning');
     } } });
   };
-  if (editing) return <li className="rounded-xl bg-card p-3.5"><SourceForm key={source.key} initial={source} onCancel={onStopEdit} onSubmit={patch => {
-    const duplicate = [...useAppStore.getState().customAPIs, ...useAppStore.getState().envSources]
-      .some(row => row.key !== source.key && sourceIdentity(row.url) === sourceIdentity(patch.url));
-    if (duplicate) { toast('已存在相同地址的源', 'warning'); return; }
-    useAppStore.getState().updateCustomApi(source.key, patch);
-    onStopEdit();
-  }} /></li>;
+  if (editing) return <li className="rounded-xl bg-card p-3.5"><SourceForm key={source.key} initial={source}
+    onCancel={onStopEdit} onSaved={saved => { onSaved(saved); onStopEdit(); }} /></li>;
   return <li className={cn('min-w-0 rounded-xl bg-card px-3.5 py-3', picked && 'ring-1 ring-inset ring-accent/55')}>
     <div className="flex min-w-0 items-center gap-2.5">
       {picked !== undefined && <input type="checkbox" className="size-4 shrink-0 accent-accent" checked={picked}
@@ -371,7 +371,10 @@ function VodSourceRow({ source, selected, enabled, groupDisabled, groupName, onG
       {groupName && <button type="button" className="chip max-w-full bg-chip text-muted hover:text-content"
         title={groupName} aria-label={`查看分组 ${groupName}`} onClick={onGroup}><span className="truncate">{groupName}</span></button>}
       {isAnimeOnlySource(source) && <span>动漫专用</span>}
-      {manualLabels.map(label => <span key={label} className="break-all text-accent">{label}</span>)}
+      {categoryLabels.map(({ name, enabled }) => <span key={name} data-category-enabled={enabled}
+        className="vod-category-status break-all rounded px-1.5 py-0.5">
+        {name}{!enabled && ' · 已停用'}
+      </span>)}
       {source.preferred && <span className="text-accent">优先</span>}
       {enabled && <span className="text-accent">已启用</span>}
       {groupDisabled && <span>分组已停用</span>}
@@ -421,77 +424,92 @@ function SourceCategories({ categories, kind }: { categories: NonNullable<Source
     </dl>
   </details>;
 }
-function SourceForm({
-  initial,
-  onCancel,
-  onSubmit,
-}: {
+function SourceForm({ initial, onCancel, onSaved }: {
   initial: SourceConfig;
   onCancel: () => void;
-  onSubmit: (data: { name: string; url: string; detail?: string; isAdult?: boolean; scope?: 'anime' }) => void;
+  onSaved: (saved: SourceConfig) => void;
 }) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const [url, setUrl] = useState(initial?.url ?? '');
-  const [detail, setDetail] = useState(initial?.detail ?? '');
-  const [isAdult, setIsAdult] = useState(initial?.isAdult ?? false);
-  const [animeOnly, setAnimeOnly] = useState(isAnimeOnlySource(initial));
-  const { toast } = useToast();
+  const [name, setName] = useState(initial.name);
+  const [url, setUrl] = useState(initial.url);
+  const [detail, setDetail] = useState(initial.detail ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const active = useRef<AbortController | null>(null);
 
-  const submit = () => {
-    const n = name.trim();
-    const u = url.trim().replace(/\/+$/, '');
-    if (!n || !u) {
-      toast('请输入 API 名称和链接', 'warning');
+  useEffect(() => () => active.current?.abort(), []);
+
+  const submit = async () => {
+    if (active.current) return;
+    const address = normalizeUrl(url, true), detailUrl = normalizeUrl(detail, true);
+    if (!name.trim() || !address || (detail.trim() && !detailUrl)) {
+      setError('请输入名称和有效的 HTTP 或 HTTPS 地址');
       return;
     }
-    if (!validateSourceUrl(u)) {
-      toast('API 链接需以 http:// 或 https:// 开头', 'warning');
-      return;
+    const duplicate = () => {
+      const state = useAppStore.getState();
+      return [...state.customAPIs, ...state.envSources].some(row =>
+        row.key !== initial.key && sourceIdentity(row.url) === sourceIdentity(address));
+    };
+    if (duplicate()) { setError('已存在相同地址的源'); return; }
+
+    const addressChanged = sourceIdentity(initial.url) !== sourceIdentity(address);
+    const target: SourceCheckTarget = { name: name.trim(), url: address, detail: detailUrl,
+      scope: addressChanged ? undefined : initial.scope, hg: addressChanged ? undefined : initial.hg };
+    const needsCheck = sourceCheckFingerprint(target) !== sourceCheckFingerprint(initial);
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = controller;
+    setSaving(needsCheck);
+    setError('');
+    try {
+      if (addressChanged && initial.hg) {
+        const payload = await api.fetchSourceList(address, signal).catch(() => undefined);
+        signal.throwIfAborted();
+        if (payload?.sources.length === 1 && sourceIdentity(payload.sources[0].url) === sourceIdentity(address)) {
+          target.hg = payload.sources[0].hg;
+        }
+      }
+      const report = needsCheck ? await api.testSource(target, signal) : undefined;
+      signal.throwIfAborted();
+      if (report && report.status !== 'playable') {
+        setError(report.error ? `测活未通过 · ${report.error}` : '新配置测活未通过');
+        return;
+      }
+      const state = useAppStore.getState();
+      const current = state.customAPIs.find(row => row.key === initial.key);
+      if (!current || sourceCheckFingerprint(current) !== sourceCheckFingerprint(initial)) {
+        setError('此源已在其他窗口变更，请重新编辑');
+        return;
+      }
+      if (duplicate()) { setError('已存在相同地址的源'); return; }
+      const saved = state.updateCustomApi(initial.key, {
+        ...target, hg: report?.hg ?? target.hg, isAdult: addressChanged ? undefined : current.isAdult,
+      });
+      if (!saved) return;
+      if (report) state.recordSourceChecks({ [saved.key]: {
+        ...report, checkedAt: Date.now(), fingerprint: sourceCheckFingerprint(saved),
+      } });
+      onSaved(saved);
+    } catch {
+      if (!signal.aborted) setError('测活请求未完成，请重试');
+    } finally {
+      if (active.current === controller) active.current = null;
+      if (!signal.aborted) setSaving(false);
     }
-    onSubmit({ name: n, url: u, detail: detail.trim() || undefined, isAdult, scope: animeOnly ? 'anime' : undefined });
   };
 
-  return (
-    <div className="space-y-2 border border-line rounded-lg p-3 bg-chip mb-2">
-    <input
-      className="input w-full"
-      aria-label="点播源名称"
-      placeholder="名称"
-      value={name}
-      onChange={(e) => setName(e.target.value)}
-    />
-    <input
-      className="input w-full"
-      aria-label="API 地址"
-      placeholder="API 地址，如 https://example.com/api.php/provide/vod"
-      value={url}
-      onChange={(e) => setUrl(e.target.value)}
-    />
-    <input
-      className="input w-full"
-      aria-label="详情页地址（可选）"
-      placeholder="详情页地址（可选），如 https://example.com"
-      value={detail}
-      onChange={(e) => setDetail(e.target.value)}
-    />
-      <ToggleRow label="仅用于动漫" description="开启后只参与动漫片子的搜索、播放换源和更新检查" checked={animeOnly} onChange={setAnimeOnly} />
-      <label className="flex items-center gap-2 text-xs text-muted">
-        <input
-          type="checkbox"
-          className="h-3.5 w-3.5 accent-pink-500"
-          checked={isAdult}
-          onChange={(e) => setIsAdult(e.target.checked)}
-        />
-        标记为成人内容源（受成人过滤控制）
-      </label>
-      <div className="flex gap-2 justify-end">
-        <button className="btn-ghost btn-sm" onClick={onCancel}>
-          取消
-        </button>
-        <button className="btn-primary btn-sm" onClick={submit}>
-          保存
-        </button>
-      </div>
+  return <form className="space-y-2 rounded-lg border border-line bg-chip p-3"
+    onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <input className="input w-full" aria-label="点播源名称" placeholder="名称"
+      value={name} onChange={event => setName(event.target.value)} disabled={saving} />
+    <input className="input w-full" aria-label="API 地址" placeholder="采集 API 或源地址"
+      value={url} onChange={event => setUrl(event.target.value)} disabled={saving} />
+    <input className="input w-full" aria-label="详情页地址（可选）" placeholder="详情页地址（可选）"
+      value={detail} onChange={event => setDetail(event.target.value)} disabled={saving} />
+    {error && <p role="alert" className="text-xs text-warning">{error}</p>}
+    <div className="flex justify-end gap-2">
+      <button type="button" className="btn-ghost btn-sm" onClick={onCancel}>取消</button>
+      <button type="submit" className="btn-primary btn-sm" disabled={saving}>{saving ? '正在测活…' : '保存'}</button>
     </div>
-  );
+  </form>;
 }

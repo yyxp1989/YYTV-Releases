@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { SourceConfig, VodCatalogSample } from '@/lib/types';
-import { sourceIdentity } from '@/lib/source-policy';
+import { isFixedAdultSource, sourceIdentity } from '@/lib/source-policy';
 import { useAppStore } from '@/lib/store';
-import { MAX_VOD_TAG_LENGTH, manualVodTags, matchingSourceCheck, normalizeVodTagName, sourceVodTags, vodTagOptions, type VodSourceTag, type VodSourceTagId } from '@/lib/vod-source-tags';
+import { isVodCategoryEnabled, MAX_VOD_TAG_LENGTH, matchingSourceCheck, normalizeVodTagName, sourceVodTags, vodTagOptions, type VodBindingTag, type VodCategoryUsageEdits, type VodSourceTag, type VodSourceTagEdits, type VodSourceTagId } from '@/lib/vod-source-tags';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
+import { Switch } from './settings-shared';
 import { useSourceProbe } from './use-source-probe';
 
 function toggleTag(tags: VodSourceTagId[], id: VodSourceTagId) {
@@ -23,17 +24,35 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
   const retry = (source: SourceConfig) => probe([source], (row, report) => {
     useAppStore.getState().recordSourceChecks({ [row.key]: report });
   });
-  const [choices, setChoices] = useState<Record<string, VodSourceTagId[]>>({});
+  const [choices, setChoices] = useState<Record<string, VodSourceTagEdits>>({});
+  const [usage, setUsage] = useState<Record<string, VodCategoryUsageEdits>>({});
   const [newNames, setNewNames] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const [batch, setBatch] = useState<VodSourceTagId[]>([]);
   const options = vodTagOptions([...categoryState.names, ...newNames]);
-  const changes = Object.entries(choices).filter(([url, tags]) => {
-    const previous = manualVodTags(categoryState, url);
-    return tags.length !== previous.length || tags.some(tag => !previous.includes(tag));
+  const baseline = new Map(sources.map(source => [
+    sourceIdentity(source.url), sourceVodTags(source, checks[source.key], categoryState),
+  ]));
+  const assigned = new Map([...baseline].map(([address, tags]) => [
+    address, options.filter(({ id }) => choices[address]?.[id] ?? tags.has(id)),
+  ]));
+  const changes = [...baseline].flatMap(([address, tags]) => {
+    const edits = Object.entries(choices[address] ?? {}).filter(([id, selected]) => selected !== tags.has(id as VodSourceTagId));
+    return edits.length ? [[address, Object.fromEntries(edits)] as const] : [];
   });
+
+  const usageChanges = [...assigned].flatMap(([address, tags]) => {
+    const categories = tags.length ? tags.map(({ id }) => id) : ['unknown' as const];
+    const edits = categories.flatMap(category => {
+      const enabled = usage[address]?.[category];
+      return enabled !== undefined && enabled !== isVodCategoryEnabled(categoryState, address, category)
+        ? [[category, enabled] as const] : [];
+    });
+    return edits.length ? [[address, Object.fromEntries(edits)] as const] : [];
+  });
+  const updatedSources = new Set([...changes, ...usageChanges].map(([address]) => address));
 
   useEffect(() => {
     const element = dialog.current;
@@ -41,13 +60,14 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
     return () => { element?.close(); };
   }, []);
 
-  const updateChoice = (url: string, category: VodSourceTagId) => setChoices(current => ({
-    ...current, [url]: toggleTag(current[url] ?? manualVodTags(categoryState, url), category),
-  }));
+  const updateChoice = (url: string, category: VodSourceTagId) => setChoices(current => {
+    const selected = current[url]?.[category] ?? baseline.get(url)?.has(category) ?? false;
+    return { ...current, [url]: { ...current[url], [category]: !selected } };
+  });
   const applyBatch = () => setChoices(current => ({
     ...current,
     ...Object.fromEntries([...checked].map(url =>
-      [url, [...new Set([...(current[url] ?? manualVodTags(categoryState, url)), ...batch])]])),
+      [url, { ...current[url], ...Object.fromEntries(batch.map(id => [id, true])) }])),
   }));
   const toggleSource = (url: string) => setChecked(current => {
     const next = new Set(current);
@@ -67,7 +87,7 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
     setCreating(false);
   };
   const save = () => {
-    useAppStore.getState().saveVodSourceTags(Object.fromEntries(changes), newNames);
+    useAppStore.getState().saveVodSourceTags(Object.fromEntries(changes), newNames, Object.fromEntries(usageChanges));
     onClose();
   };
 
@@ -81,7 +101,7 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
           <Icon name="close" className="size-4" />
         </button>
       </div>
-      <p className="mt-1 text-sm text-muted">每个源可选多个分类，也可以给勾选的源批量添加。</p>
+      <p className="mt-1 text-sm text-muted">勾选分类标签后，可分别设置哪些分类参与取源。</p>
       <button type="button" className="btn-ghost btn-sm mt-2.5 min-h-8" aria-expanded={creating} onClick={() => {
         setCreating(value => !value);
         setError('');
@@ -112,11 +132,11 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
     <ul className="min-h-0 overflow-y-auto overscroll-contain border-y border-line divide-y divide-line">
       {sources.map(source => {
         const url = sourceIdentity(source.url);
-        const current = choices[url] ?? manualVodTags(categoryState, url);
+        const current = assigned.get(url) ?? [];
+        const usageOptions = current.length ? current : [{ id: 'unknown' as const, name: '待分类' }];
+        const categoryEnabled = (id: VodBindingTag) => usage[url]?.[id] ?? isVodCategoryEnabled(categoryState, url, id);
         const check = matchingSourceCheck(source, checks[source.key]);
         const original = [...new Set(check?.categories?.map(category => category.name))];
-        const inferred = sourceVodTags(source, check);
-        const automatic = options.filter(tag => inferred.has(tag.id)).map(tag => tag.name);
         const samples = filterAdult
           ? (check?.catalogSamples ?? []).filter(sample => !source.isAdult && !sample.adult)
           : check?.catalogSamples ?? [];
@@ -129,11 +149,20 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
               <p className="truncate text-xs text-muted" title={source.url}>{source.url}</p>
             </div>
           </div>
-          <TagPicker label={`${source.name} 的分类`} description="选择分类" options={options} selected={current}
-            initiallyOpen={sources.length === 1} onToggle={id => updateChoice(url, id)} />
+          <TagPicker label={`${source.name} 的分类`} description="分类标签" options={options} selected={current.map(({ id }) => id)}
+            initiallyOpen={sources.length === 1} fixedTag={isFixedAdultSource(source) ? 'adult' : undefined}
+            isEnabled={categoryEnabled} onToggle={id => updateChoice(url, id)} />
+          <div role="group" aria-label={`${source.name} 的分类启停`} className="mt-2 rounded-lg bg-chip px-2.5 py-2">
+            <p className="text-xs font-medium">参与取源</p>
+            <div className="mt-1.5 grid grid-cols-[repeat(auto-fit,minmax(7.5rem,1fr))] gap-x-4 gap-y-2">
+              {usageOptions.map(({ id, name }: { id: VodBindingTag; name: string }) => <div key={id} className="flex min-w-0 items-center justify-between gap-2 text-xs">
+                <span className="vod-category-status break-all rounded px-1.5 py-0.5" data-category-enabled={categoryEnabled(id)}>{name}</span>
+                <Switch label={`启用 ${name} 分类`} checked={categoryEnabled(id)}
+                  onChange={value => setUsage(current => ({ ...current, [url]: { ...current[url], [id]: value } }))} />
+              </div>)}
+            </div>
+          </div>
           <div className="mt-2 space-y-1.5">
-            {automatic.length > 0 && <p className="break-words text-xs text-muted">
-              <span className="mr-2 font-medium text-content">自动识别</span>{automatic.join('、')}</p>}
             {original.length > 0 && <p className="break-words text-xs text-muted"><span className="mr-2 font-medium text-content">源内类目</span>{original.join('、')}</p>}
             {samples.length > 0 ? <div className="space-y-1.5">
               <p className="text-xs font-medium text-content">片目样本 <span className="ml-1 font-normal text-muted">{samples.length} 部</span></p>
@@ -155,30 +184,38 @@ export function VodSourceClassification({ sources, onClose }: { sources: SourceC
     </ul>
 
     <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 py-3 sm:px-5">
-      {changes.length > 0 && <span className="mr-auto text-xs text-muted">已调整 {changes.length} 个源</span>}
+      {updatedSources.size > 0 && <span className="mr-auto text-xs text-muted">已调整 {updatedSources.size} 个源</span>}
       <button type="button" className="btn-ghost" onClick={onClose}>稍后处理</button>
-      <button type="button" className="btn-primary" disabled={!changes.length && !newNames.length} onClick={save}>保存分类</button>
+      <button type="button" className="btn-primary" disabled={!updatedSources.size && !newNames.length} onClick={save}>保存分类</button>
     </footer>
   </dialog>;
 }
 
-function TagPicker({ label, description, options, selected, onToggle, initiallyOpen }: {
+function TagPicker({ label, description, options, selected, onToggle, initiallyOpen, fixedTag, isEnabled }: {
   label: string; description: string; options: VodSourceTag[]; selected: VodSourceTagId[];
-  onToggle: (id: VodSourceTagId) => void; initiallyOpen?: boolean;
+  onToggle: (id: VodSourceTagId) => void; initiallyOpen?: boolean; fixedTag?: VodSourceTagId;
+  isEnabled?: (id: VodSourceTagId) => boolean;
 }) {
-  const names = options.filter(tag => selected.includes(tag.id)).map(tag => tag.name);
+  const selectedTags = options.filter(tag => selected.includes(tag.id));
   return <details className="mt-2 rounded-lg bg-chip px-2.5 py-1.5" open={initiallyOpen}>
     <summary className="cursor-pointer break-words text-xs leading-5 text-content" aria-label={label}>
       {description}
-      {names.length > 0 && <span className="ml-2 text-accent">{names.join('、')}</span>}
+      {selectedTags.length > 0 && <span className="ml-2 inline-flex flex-wrap gap-1 align-middle">
+        {selectedTags.map(({ id, name }) => <span key={id} className="vod-category-status rounded px-1.5"
+          data-category-enabled={isEnabled?.(id) ?? true}>{name}</span>)}
+      </span>}
     </summary>
     <div role="group" aria-label={label} className="mt-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
       {options.map(({ id, name }) => {
         const checked = selected.includes(id);
-        return <label key={id} className={cn('flex max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-hover',
-          checked ? 'bg-accent/10 text-accent' : 'text-content')}>
-          <input type="checkbox" checked={checked} onChange={() => onToggle(id)} className="size-3.5 shrink-0 accent-accent" />
+        const fixed = fixedTag === id;
+        const enabled = checked ? isEnabled?.(id) ?? true : undefined;
+        return <label key={id} data-category-enabled={enabled} className={cn('vod-category-status flex max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-content hover:bg-hover',
+          fixed && 'cursor-default')}>
+          <input type="checkbox" checked={checked} disabled={fixed} aria-description={enabled === false ? '该分类已停用' : undefined}
+            onChange={() => onToggle(id)} className="size-3.5 shrink-0 accent-accent" />
           <span className="break-all">{name}</span>
+          {fixed && <span className="text-muted" aria-hidden="true" title="此源仅用于 H 分页">固定</span>}
         </label>;
       })}
     </div>

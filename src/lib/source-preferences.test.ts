@@ -51,10 +51,11 @@ describe('user source preferences', () => {
   it('keeps a manual source preference on URL edits and remove/undo', () => {
     useAppStore.getState().addCustomApi({ key: 'manual', name: '源', url: 'https://before.example/api' });
     useAppStore.getState().setSourcePreferred('manual', true);
-    useAppStore.getState().updateCustomApi('manual', { url: 'https://after.example/api' });
-    const snapshot = useAppStore.getState().removeCustomApi('manual')!;
+    const updated = useAppStore.getState().updateCustomApi('manual', { url: 'https://after.example/api' })!;
+    expect(updated.key).not.toBe('manual');
+    const snapshot = useAppStore.getState().removeCustomApi(updated.key)!;
     useAppStore.getState().restoreCustomApi(snapshot);
-    expect(resolveSource(useAppStore.getState(), 'manual')?.preferred).toBe(true);
+    expect(resolveSource(useAppStore.getState(), updated.key)?.preferred).toBe(true);
   });
   it('serializes the preference map with settings and keeps explicit false through config parsing', () => {
     const preferences = { [sourcePreferenceKey('https://api.xifanacg.com/')]: false, 'https://other.example/api': true };

@@ -75,7 +75,7 @@ export async function choosePlayback(items: SearchResultItem[], target: EpisodeT
   catch (error) {
     options.signal?.throwIfAborted();
     let backups = items.filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return !!source && source.preferred !== true && sourceSupportsKind(source, options.kind) && !options.exclude?.has(item.sourceKey) && !options.exclude?.has(keyOf(item)); });
-    if (!backups.length) {
+    if (!backups.length && options.kind !== 'adult') {
       const store = useAppStore.getState();
       const sources = selectedVodSources(store).filter(source => source.preferred !== true && sourceSupportsKind(source, options.kind));
       if (sources.length) {

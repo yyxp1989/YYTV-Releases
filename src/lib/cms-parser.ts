@@ -3,7 +3,7 @@ import { artworkUrl } from './artwork-url';
 import { actorInCast, isSupplement } from './actor-identity';
 import { plainSynopsis } from './synopsis';
 import { normalizeTitle } from './catalog';
-import { adultVodCatalog, isExplicitAdultCategory, matchesAdultVodCatalog, parseVodSourceCategories } from './vod-source-categories';
+import { isExplicitAdultCategory, matchesAdultVodCatalog, mergeAdultVodCatalog, parseVodSourceCategories } from './vod-source-categories';
 
 export { normalizeTitle } from './catalog';
 
@@ -43,7 +43,7 @@ export function parseSearchList(
     throw new Error('API返回的数据格式无效');
   }
   const categories = parseVodSourceCategories(upstreamClasses);
-  const adultCatalog = categories.length ? adultVodCatalog(categories) : source.adultCatalog;
+  const adultCatalog = mergeAdultVodCatalog(categories, source.adultCatalog);
   return (Array.isArray(list) ? list : []).map((item) => {
     const vod = item as Record<string, unknown>;
     return {
@@ -110,7 +110,7 @@ export function parseDetail(
   }
   const vod = d.list[0];
   const categories = parseVodSourceCategories(d.class);
-  const evidence = categories.length ? adultVodCatalog(categories) : source.adultCatalog;
+  const evidence = mergeAdultVodCatalog(categories, source.adultCatalog);
   const adult = source.isAdult || source.adultOnly || isAdultContent(str(vod.type_name)) || matchesAdultVodCatalog(vod, evidence);
   const labeled = extractEpisodeList(String(vod.vod_play_url ?? ''));
   let episodes = labeled.map((ep) => ep.url);

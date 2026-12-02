@@ -862,12 +862,12 @@ export default function ShortDramaPage() {
     onDetails={feed ? card => chooseFeedCard(card, false) : undefined} />;
 
   return (
-    <div className="hghub-page short-drama-page">
+    <div className="short-drama-page">
       <div>
         <Header showSearch={ready} initialQuery={submitted} onSearch={submitSearch} />
       </div>
       <main className="short-drama-main" aria-label="红果短剧">
-        {(!ready || error) && <div className="hghub-page-status">
+        {(!ready || error) && <div className="short-drama-page-status">
           {error ? <p role="alert">{error}</p> : <p role="status">正在打开短剧…</p>}
           {error && window.libreTVDesktop?.hongguoOpen && <button type="button" className="btn-ghost" onClick={() => { setError(''); setAttempt(value => value + 1); }}>重试</button>}
         </div>}

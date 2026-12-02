@@ -229,7 +229,7 @@ const hasSourceCollections = (node: Record<string, unknown>) =>
 
 export class UnsupportedSourceFormatError extends Error {}
 
-const HG_PLUGIN_MESSAGE = '这是 HGhubX 视频源插件，请在 HGhub 的「视频源管理」中导入。';
+const HG_PLUGIN_MESSAGE = '此视频源插件格式暂不支持，请导入兼容的采集 API 或订阅列表。';
 
 /** Static imports share the same limits, URL policy and duplicate checks as TVBox. */
 export function parseSubscriptionPayload(json: unknown): SourceListPayload {
@@ -241,7 +241,8 @@ export function parseSubscriptionPayload(json: unknown): SourceListPayload {
   if (root && Array.isArray(root.urls) && root.urls.some(row => normalizeUrl(recordOf(row)?.url ?? row, false))) {
     throw new UnsupportedSourceFormatError('这是 TVBox 多仓索引，请选择其中一条仓库地址导入。');
   }
-  return { ...parseSourceListPayload(json), stats: emptyStats('libretv') };
+  const parsed = parseSourceListPayload(json);
+  return { ...parsed, stats: parsed.stats ?? emptyStats('libretv') };
 }
 
 function looksLikeStaticSource(value: unknown): boolean {
@@ -481,11 +482,11 @@ function collectVodSources(rawSites: unknown[], skipped: SkipCounter) {
     }
     const identity = sourceIdentity(url);
     if (seen.has(identity)) { duplicates++; continue; }
+    seen.add(identity);
     if (sources.length >= MAX_VOD_SOURCES) {
       truncated += 1;
       continue;
     }
-    seen.add(identity);
     const vodGroup = sourceGroupLabel(site);
     const detail = optionalString(site.detail);
     sources.push({ name: name || hostnameOf(url), url, ...(detail && { detail }), ...(vodGroup && { vodGroup }),
@@ -518,11 +519,11 @@ function collectLiveSources(rawLives: unknown[], skipped: SkipCounter) {
       continue;
     }
     if (seen.has(url)) continue;
+    seen.add(url);
     if (liveSources.length >= MAX_LIVE_SOURCES) {
       truncated += 1;
       continue;
     }
-    seen.add(url);
     liveSources.push({ name: name || hostnameOf(url), url, epg: normalizeUrl(live.epg, false) });
   }
 

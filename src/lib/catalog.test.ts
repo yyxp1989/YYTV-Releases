@@ -16,4 +16,11 @@ describe('catalog identity', () => {
     const records = [item('杯雪一战成名', '2026'), item('杯雪', '2026'), item('杯雪·一战成名[电影解说]', '2026'), item('杯雪·一战成名', '1999')];
     expect(matchingCandidates(records, '杯雪·一战成名', '2026')).toEqual([records[0]]);
   });
+  it('separates ambiguous same-source titles without removing ordinary cross-source aggregation', () => {
+    const records = [item('片目', '2026', '1'), item('片目', '2026', '2'), { ...item('片目', '2026', '3'), sourceKey: '1' }];
+    expect(aggregateResults(records.slice(0, 2), { separateSameSourceTitles: true })).toHaveLength(1);
+    const groups = aggregateResults(records, { separateSameSourceTitles: true });
+    expect(groups.map(group => group.items.map(entry => entry.vodId))).toEqual([['1'], ['2'], ['3']]);
+    expect(new Set(groups.map(group => group.key)).size).toBe(3);
+  });
 });

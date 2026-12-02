@@ -8,10 +8,12 @@ vi.mock('./db', () => ({
   saveLiveProbeResults: vi.fn(async () => {}),
 }));
 
-import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, SOURCE_DISABLE_LADDER, subKeyPrefix, useAppStore } from './store';
+import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, resolveSource, SOURCE_DISABLE_LADDER, subKeyPrefix, useAppStore } from './store';
+import { MAX_VOD_SOURCES, parseSourceListPayload } from './source-list';
+import { applySourceSubscription } from './subscription-sync';
 import type { SourceConfig } from './types';
-import { sourceCheckFingerprint, sourceIdentity } from './source-policy';
-import { manualVodTags, sourceVodTags } from './vod-source-tags';
+import { sourceCheckFingerprint, sourceIdentity, sourceSupportsKind } from './source-policy';
+import { isVodCategoryEnabled, manualVodTags, sourceVodTags } from './vod-source-tags';
 
 const store = () => useAppStore.getState();
 
@@ -45,6 +47,51 @@ beforeEach(() => {
   });
 });
 
+describe('点播源同步与测活', () => {
+  it('keeps installed sources when a reordered subscription is truncated', () => {
+    const sub = 'https://feed.example/limited.json';
+    const sources = list(Array.from({ length: MAX_VOD_SOURCES + 1 }, (_, index) => `https://cms.example/source/${index}`));
+    const omitted = sources[MAX_VOD_SOURCES - 1].url;
+    const first = parseSourceListPayload({ sources });
+    applySourceSubscription(sub, first, true);
+    const original = store().customAPIs.find(source => source.url === omitted)!;
+    store().toggleSourceSelected(original.key);
+
+    const reordered = parseSourceListPayload({ sources: [sources[MAX_VOD_SOURCES], ...sources.slice(0, -1)] });
+    expect(reordered.stats?.truncated).toBe(1);
+    applySourceSubscription(sub, reordered, true);
+    expect(store().customAPIs).toContainEqual(original);
+    expect(store().selectedKeys).not.toContain(original.key);
+
+    applySourceSubscription(sub, parseSourceListPayload({ sources: [sources[0]] }), true);
+    expect(store().customAPIs.some(source => source.key === original.key)).toBe(false);
+  });
+
+  it('does not inherit the previous HG origin or rebind history after editing the address', () => {
+    const source: SourceConfig = { key: 'history', name: '旧源', url: 'https://old.example/feed', hg: {
+      id: 'test.hg', name: '旧源', version: '1', apiVersion: '1', origin: 'https://origin.example', channels: [],
+    } };
+    store().addCustomApi(source);
+    const updated = store().updateCustomApi(source.key, { url: 'https://new.example/api' })!;
+    expect(updated.hg).toBeUndefined();
+    expect(store().selectedKeys).toEqual([updated.key]);
+    expect(resolveSource(store(), source.key, { url: source.url })?.url).toBe(source.url);
+    expect(resolveSource(store(), updated.key, { url: source.url })?.url).toBe(source.url);
+  });
+
+  it('merges sample categories without forgetting known IDs or identifying a mixed catalog as adult-only', () => {
+    const source: SourceConfig = { key: 'mixed-sample', name: '综合源', url: 'https://mixed.example/sample' };
+    store().addCustomApi(source);
+    const adult = { kind: 'adult', name: '成人分类样例', typeId: '31' } as const;
+    const tv = { kind: 'tv', name: '剧集', typeId: '22' } as const;
+    const base = { fingerprint: sourceCheckFingerprint(source), status: 'playable' as const, ms: 50 };
+    store().recordSourceChecks({ [source.key]: { ...base, checkedAt: 10, categories: [adult], categoryEvidence: 'sample' } });
+    expect(resolveSource(store(), source.key)?.adultOnly).toBe(false);
+    store().recordSourceChecks({ [source.key]: { ...base, checkedAt: 20, categories: [tv], categoryEvidence: 'sample' } });
+    expect(resolveSource(store(), source.key)).toMatchObject({ adultOnly: false, adultCatalog: { ids: ['31'] }, vodKinds: ['tv'] });
+  });
+});
+
 describe('点播源手工分类', () => {
   it('stores custom labels by canonical address, retaining them across subscription refresh and new category evidence', () => {
     const subscription = 'https://feed.example/sources.json';
@@ -54,20 +101,93 @@ describe('点播源手工分类', () => {
     const url = sourceIdentity(row.url);
     useAppStore.setState({ vodSourceTags: { names: [], assignments: { [url]: 'tv' } } });
     expect(manualVodTags(store().vodSourceTags, url)).toEqual(['tv']);
-    store().saveVodSourceTags({ [url]: ['tv', 'custom:纪录片精选', 'tv'], 'https://missing.example': ['movie'] }, [' 纪录片精选 ', '纪录片精选', '电影']);
+    store().saveVodSourceTags({ [url]: { 'custom:纪录片精选': true }, 'https://missing.example': { movie: true } }, [' 纪录片精选 ', '纪录片精选', '电影']);
     expect(store().vodSourceTags).toEqual({ names: ['纪录片精选'], assignments: { [url]: 'tv' }, additionalAssignments: { [url]: ['custom:纪录片精选'] } });
     store().applySubscriptionSources(subscription, [{ ...row, url: row.url + '/#list', name: '新名字' }], true);
     const [updated] = store().customAPIs;
     const check = { status: 'playable', ms: 12, checkedAt: 100, fingerprint: sourceCheckFingerprint(updated),
       categories: [{ kind: 'movie', name: '纪录片' }] } as const;
     store().recordSourceChecks({ [updated.key]: { ...check, categories: [...check.categories] } });
-    expect([...sourceVodTags(updated, store().sourceChecks[updated.key], manualVodTags(store().vodSourceTags, url))]).toEqual(['tv', 'custom:纪录片精选', 'movie']);
+    expect([...sourceVodTags(updated, store().sourceChecks[updated.key], store().vodSourceTags)]).toEqual(['tv', 'custom:纪录片精选', 'movie']);
     expect(useAppStore.persist.getOptions().partialize!(store())).toMatchObject({ vodSourceTags: store().vodSourceTags });
-    store().saveVodSourceTags({ [url]: ['custom:纪录片精选'] }, []);
+    store().saveVodSourceTags({ [url]: { tv: false } }, []);
     expect(manualVodTags(store().vodSourceTags, url)).toEqual(['custom:纪录片精选']);
-    store().saveVodSourceTags({ [url]: [] }, []);
-    expect(store().vodSourceTags).toEqual({ names: ['纪录片精选'], assignments: {}, additionalAssignments: {} });
+    store().saveVodSourceTags({ [url]: { 'custom:纪录片精选': false } }, []);
+    expect(store().vodSourceTags).toEqual({ names: ['纪录片精选'], assignments: {}, additionalAssignments: {}, excludedAssignments: { [url]: ['tv'] } });
   });
+
+  it('uses category corrections for both source selection and the next source check', () => {
+    const mixed: SourceConfig = { key: 'mixed', url: 'https://mixed.example/api', name: '混合源' };
+    const only: SourceConfig = { key: 'only', url: 'https://only.example/api', name: '独占类目' };
+    const fixed: SourceConfig = { key: 'fixed', url: 'https://fixed.example/api', name: '成人专用源', isAdult: true };
+    useAppStore.setState({ customAPIs: [mixed, only, fixed] });
+    const adultCategory = { kind: 'adult', name: '成人短剧', typeId: '31' } as const;
+    const seriesCategory = { kind: 'tv', name: '剧集', typeId: '12' } as const;
+    const check = (source: SourceConfig) => ({ status: 'playable' as const, ms: 12, checkedAt: 10,
+      fingerprint: sourceCheckFingerprint(source), categoryEvidence: 'catalog' as const, categories: source === mixed ? [adultCategory, seriesCategory] : [adultCategory] });
+    const reports = { mixed: check(mixed), only: check(only) };
+    store().recordSourceChecks(reports);
+    const url = sourceIdentity(mixed.url);
+    expect([...sourceVodTags(mixed, reports.mixed, store().vodSourceTags)]).toEqual(['adult', 'tv']);
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'adult')).toBe(true);
+
+    store().saveVodSourceTags({ [url]: { adult: false }, [only.url]: { adult: false, tv: true }, [fixed.url]: { adult: false } }, []);
+    store().recordSourceChecks({ mixed: { ...reports.mixed, checkedAt: 20 }, only: { ...reports.only, checkedAt: 20 } });
+    expect([...sourceVodTags(mixed, store().sourceChecks.mixed, store().vodSourceTags)]).toEqual(['tv']);
+    const mixedBound = resolveSource(store(), mixed.key)!;
+    expect(mixedBound.adultCatalog?.ids).toEqual(['31']);
+    expect(sourceSupportsKind(mixedBound, 'adult')).toBe(false);
+    expect(sourceSupportsKind(mixedBound, 'tv')).toBe(true);
+    const exclusiveBound = resolveSource(store(), only.key)!;
+    expect(sourceSupportsKind(exclusiveBound, 'adult')).toBe(false);
+    expect(sourceSupportsKind(exclusiveBound, 'tv')).toBe(false);
+    expect(sourceSupportsKind(resolveSource(store(), fixed.key)!, 'adult')).toBe(true);
+
+    store().saveVodSourceTags({ [url]: { adult: true } }, []);
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'adult')).toBe(true);
+  });
+  it('keeps disabled category labels while excluding those categories from source selection', () => {
+    const mixed: SourceConfig = { key: 'mixed', name: '综合源', url: 'https://mixed.example/api' };
+    const fixed: SourceConfig = { key: 'fixed', name: '专用源', url: 'https://fixed.example/api', isAdult: true };
+    const unclassified: SourceConfig = { key: 'unclassified', name: '待分类源', url: 'https://other.example/api' };
+    useAppStore.setState({ customAPIs: [mixed, fixed, unclassified] });
+    const detected = { fingerprint: sourceCheckFingerprint(mixed), checkedAt: 100, status: 'playable' as const, ms: 10,
+      categories: [
+        { kind: 'movie' as const, name: '电影', typeId: '12' },
+        { kind: 'tv' as const, name: '剧集', typeId: '20' },
+        { kind: 'adult' as const, name: '成人', typeId: '31' },
+      ],
+    };
+    store().recordSourceChecks({ mixed: detected });
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'adult')).toBe(true);
+    store().saveVodSourceTags({}, [], { [mixed.url]: { adult: false }, [fixed.url]: { adult: false } });
+    store().recordSourceChecks({ mixed: { ...detected, checkedAt: 200 } });
+
+    const state = store();
+    expect([...sourceVodTags(mixed, state.sourceChecks.mixed, state.vodSourceTags)]).toEqual(['movie', 'tv', 'adult']);
+    const projected = resolveSource(state, mixed.key)!;
+    expect(projected.adultCatalog?.ids).toEqual(['31']);
+    expect(sourceSupportsKind(projected, 'adult')).toBe(false);
+    expect(sourceSupportsKind(projected, 'movie')).toBe(true);
+    expect(sourceSupportsKind(projected, 'tv')).toBe(true);
+    expect(sourceSupportsKind(resolveSource(state, fixed.key)!, 'adult')).toBe(false);
+    expect(sourceSupportsKind(resolveSource(state, fixed.key)!, 'movie')).toBe(false);
+    const persist = useAppStore.persist.getOptions();
+    expect(persist.merge!(persist.partialize!(state), state).vodSourceTags.disabledCategories)
+      .toEqual({ [mixed.url]: ['adult'], [fixed.url]: ['adult'] });
+
+    store().saveVodSourceTags({}, [], { [mixed.url]: { movie: false, tv: false }, [unclassified.url]: { unknown: false } });
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!)).toBe(false);
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'movie')).toBe(false);
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'tv')).toBe(false);
+    expect(sourceSupportsKind(resolveSource(store(), unclassified.key)!)).toBe(false);
+    store().saveVodSourceTags({}, [], { [mixed.url]: { adult: true } });
+    expect(isVodCategoryEnabled(store().vodSourceTags, mixed.url, 'adult')).toBe(true);
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'adult')).toBe(true);
+    expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'tv')).toBe(false);
+  });
+
+
 });
 
 describe('subKeyPrefix / keyBelongsToSubscription', () => {

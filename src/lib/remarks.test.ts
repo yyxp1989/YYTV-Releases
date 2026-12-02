@@ -26,6 +26,11 @@ describe('compactRemarks', () => {
 });
 
 describe('formatRemarks', () => {
+  it('保留未开播条目的计划集数', () => {
+    expect(formatRemarks('计划 24 集')).toBe('计划 24 集');
+    expect(inferGroupRemarks(['计划 24 集', '更新至 3 集'])).toBe('更新至3集');
+  });
+
   it('截图里那五种写法归一成两种结果', () => {
     // 360资源 / 暴风资源 / 电影天堂 / 非凡影视 / 光速资源 的实际取值
     expect(formatRemarks('全34集')).toBe('全34集');

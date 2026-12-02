@@ -88,39 +88,37 @@ export function isHgPackage(value: unknown): value is HgPackage {
     && Boolean(m.network && typeof m.network === 'object');
 }
 
+export function normalizeHgSourceMeta(raw: unknown): HgSourceMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const id = text(value.id, 128), name = text(value.name, 80), version = text(value.version, 32);
+  const origin = isHttpsOrigin(value.origin);
+  if (!/^[A-Za-z0-9._-]{2,128}$/.test(id) || !name || !version || !origin) return null;
+  const channels = readChannels(value.channels);
+  const pattern = text(value.videoIdPattern, 120);
+  const decrypt = value.imageDecrypt as Record<string, unknown> | undefined;
+  const algorithm = text(decrypt?.algorithm, 32).toLowerCase(), key = text(decrypt?.key, 64), iv = text(decrypt?.iv, 64);
+  return {
+    id, version, apiVersion: text(value.apiVersion, 16) || '1', origin, name, channels,
+    ...(algorithm === 'aes-128-cbc' && key && iv ? { imageDecrypt: { algorithm, key, iv } } : {}),
+    ...(pattern ? { videoIdPattern: pattern } : {}),
+    ...(value.capabilities && typeof value.capabilities === 'object' && !Array.isArray(value.capabilities)
+      ? { capabilities: value.capabilities as Record<string, unknown> } : {}),
+  };
+}
+
 /** 校验并规范化插件包；返回 null 表示不是可导入的 hg.json。 */
 export function parseHgPackage(raw: unknown): { pkg: HgPackage; meta: HgSourceMeta } | null {
-  if (!isHgPackage(raw)) return null;
+  if (!isHgPackage(raw) || Buffer.byteLength(raw.code, 'utf8') > MAX_CODE_BYTES) return null;
   const manifest = raw.manifest;
-  const id = text(manifest.id, 128);
-  const name = text(manifest.name, 80);
-  const version = text(manifest.version, 32);
-  const apiVersion = text(manifest.apiVersion, 16);
-  const origins = (manifest.network as Record<string, unknown>)?.origins;
-  const origin = Array.isArray(origins) ? origins.map(isHttpsOrigin).find(Boolean) : null;
-  if (!id || !/^[A-Za-z0-9._-]{2,128}$/.test(id) || !name || !version || !origin) return null;
-  const codeBytes = Buffer.byteLength(raw.code, 'utf8');
-  if (codeBytes > MAX_CODE_BYTES) return null;
-  const channels = readChannels((manifest.catalog as Record<string, unknown> | undefined)?.channels);
-  const decryptRaw = (manifest.media as Record<string, unknown> | undefined)?.imageDecrypt;
-  let imageDecrypt: HgSourceMeta['imageDecrypt'];
-  if (decryptRaw && typeof decryptRaw === 'object') {
-    const d = decryptRaw as Record<string, unknown>;
-    const algorithm = text(d.algorithm, 32).toLowerCase();
-    const key = text(d.key, 64);
-    const iv = text(d.iv, 64);
-    if (algorithm === 'aes-128-cbc' && key && iv) imageDecrypt = { algorithm, key, iv };
-  }
-  const pattern = text((manifest.links as Record<string, unknown> | undefined)?.videoIdPathPattern, 120);
-  return {
-    pkg: raw,
-    meta: {
-      id, version, apiVersion: apiVersion || '1', origin, name, channels,
-      ...(imageDecrypt ? { imageDecrypt } : {}),
-      ...(pattern ? { videoIdPattern: pattern } : {}),
-      ...(manifest.capabilities && typeof manifest.capabilities === 'object' ? { capabilities: manifest.capabilities as Record<string, unknown> } : {}),
-    },
-  };
+  const origins = manifest.network?.origins;
+  const meta = normalizeHgSourceMeta({
+    id: manifest.id, name: manifest.name, version: manifest.version, apiVersion: manifest.apiVersion,
+    origin: Array.isArray(origins) ? origins.map(isHttpsOrigin).find(Boolean) : undefined,
+    channels: manifest.catalog?.channels, imageDecrypt: manifest.media?.imageDecrypt,
+    videoIdPattern: manifest.links?.videoIdPathPattern, capabilities: manifest.capabilities,
+  });
+  return meta ? { pkg: raw, meta } : null;
 }
 
 /** 从纯文本解析；供导入流程复用。非 JSON 或非 hg.json 返回 null。 */
@@ -153,10 +151,15 @@ export function isHgSource(source: SourceConfig | null | undefined): source is S
   return Boolean(source && source.hg && typeof source.hg.origin === 'string' && /^https:\/\//i.test(source.hg.origin));
 }
 
-/** This package also labels some adult videos as “原创”. Its post channel is separate from VOD. */
+/** 该源同时用「原创」标记 H 分页视频，帖子频道独立于点播。 */
 export function isAdultHgCatalog(meta?: HgSourceMeta): boolean {
   return meta?.id === 'com.hghubx.huangguo' && Array.isArray(meta.channels) &&
     meta.channels.some(channel => channel?.kind === 'video' && typeof channel.label === 'string' && isExplicitAdultCategory(channel.label));
+}
+
+export function hgSourceHasRankings(meta: HgSourceMeta): boolean {
+  const catalog = meta.capabilities?.catalog;
+  return isAdultHgCatalog(meta) || Boolean(catalog && typeof catalog === 'object' && 'rankings' in catalog && catalog.rankings === true);
 }
 
 export function hgChannelsToCategories(meta: HgSourceMeta): VodSourceCategory[] {

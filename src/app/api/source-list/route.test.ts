@@ -199,7 +199,7 @@ describe('POST /api/source-list local files', () => {
     const local = await POST(upload(JSON.stringify(state.body)));
     for (const response of [remote, local]) {
       expect(response.status).toBe(422);
-      expect((await response.json()).error).toContain('HGhub 的「视频源管理」');
+      expect((await response.json()).error).toContain('此视频源插件格式暂不支持');
     }
   });
   it('requires authentication, rejects malformed and oversized bodies before any changes', async () => {

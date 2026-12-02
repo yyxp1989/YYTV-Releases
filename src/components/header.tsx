@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
-import { SourceManagerDrawer } from './source-manager';
+import { openSettings } from './source-manager';
 import { HistoryPanel } from './history-panel';
 import { DownloadNav } from './download-manager';
 import { Icon } from './icon';
@@ -14,8 +14,6 @@ import { FollowNav } from './follow-nav';
 import { VideoCacheControl } from './video-cache-manager';
 import { ServerControl } from './server-control';
 import { UpdateNav } from './app-update-manager';
-import { useHghubHidden } from './hghub-visibility';
-import { markHghubEntry } from '@/lib/hghub-entry';
 import { useDesktopMedia } from './use-desktop-media';
 import { RECOMMEND_CATEGORIES as CATALOG_CATEGORIES, type RecommendKind } from '@/lib/recommend-catalog';
 import { LibraryMediaNav } from './books/library-media-manager';
@@ -37,14 +35,11 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
 }) {
   const desktopMedia = useDesktopMedia();
   const adultPageEnabled = useAppStore(state => state.adultPageEnabled);
-  const hghubHidden = useHghubHidden();
   const router = useRouter();
   const pathname = usePathname();
   const inAdult = pathname === '/adult';
   const inLibrary = pathname.startsWith('/library');
-  const inHghub = pathname === '/hghub';
   const inHongguo = pathname === '/short-drama';
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [query, setQuery] = useState(initialQuery);
   const moreRef = useRef<HTMLDetailsElement>(null);
@@ -57,12 +52,12 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, []);
-  const openSettings = () => {
+  const showSettings = () => {
     if (moreRef.current) {
       moreRef.current.open = false;
       moreRef.current.querySelector('summary')?.focus();
     }
-    setSettingsOpen(true);
+    openSettings();
   };
   const navigate = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
@@ -75,7 +70,7 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
   const searchHistory = useSearchHistory(query);
   const withSearchHistory = !inLibrary && !onSearch;
   const showCatalogTabs = Boolean(catalogKind && onCatalogKind && !initialQuery);
-  const searchLabel = inAdult ? '搜索成人片库' : inHongguo ? '搜索短剧' : inLibrary ? '搜索书名或作者' : '搜索影片';
+  const searchLabel = inAdult ? '搜索 H 片库' : inHongguo ? '搜索短剧' : inLibrary ? '搜索书名或作者' : '搜索影片';
 
   const submitSearch = (text: string) => {
     const q = text.trim().slice(0, 100);
@@ -111,11 +106,10 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
           <Link href="/" aria-label="YYTV 首页" className="brand-wordmark">YY<span>TV</span></Link>
           <HeaderLink href="/" active={pathname === '/' && !initialQuery && (!catalogKind || catalogKind === 'featured')}>首页</HeaderLink>
           {showCatalogTabs && onCatalogKind && <div role="tablist" aria-label="推荐分类" className="catalog-nav">{CATALOG_CATEGORIES.map((category, index) => <button key={category.id} type="button" role="tab" id={`recommend-category-${category.id}`} aria-controls="recommend-catalog-panel" aria-selected={catalogKind === category.id} tabIndex={catalogKind === category.id || (catalogKind === 'featured' && index === 0) ? 0 : -1} onKeyDown={(event) => navigate(event, index)} onClick={() => onCatalogKind(category.id)}>{category.label}</button>)}</div>}
-          {!showCatalogTabs && (desktopMedia || inLibrary || inHghub || inHongguo || inAdult) && <div className="catalog-nav">{CATALOG_CATEGORIES.map(c => <HeaderLink key={c.id} href={`/?kind=${c.id}`} active={catalogKind === c.id}>{c.label}</HeaderLink>)}</div>}
+          {!showCatalogTabs && (desktopMedia || inLibrary || inHongguo || inAdult) && <div className="catalog-nav">{CATALOG_CATEGORIES.map(c => <HeaderLink key={c.id} href={`/?kind=${c.id}`} active={catalogKind === c.id}>{c.label}</HeaderLink>)}</div>}
           {desktopMedia && <HeaderLink href={shortDramaHref} active={inHongguo}>短剧</HeaderLink>}
-          {adultPageEnabled && <HeaderLink href="/adult" active={inAdult}>成人</HeaderLink>}
+          {adultPageEnabled && <HeaderLink href="/adult" active={inAdult}>H</HeaderLink>}
           <HeaderLink href="/library" active={inLibrary}>图书馆</HeaderLink>
-          {desktopMedia && hghubHidden === false && <HeaderLink href="/hghub" active={inHghub} onNavigate={inHghub ? undefined : markHghubEntry}>HGhub</HeaderLink>}
 
 
           {showSearch && (
@@ -203,7 +197,7 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
             >
               <summary aria-label="更多功能" data-tooltip="更多功能">•••</summary>
               <div className="topbar-menu" role="group" aria-label="更多功能选项">
-                <button type="button" className="topbar-menu-action" onClick={openSettings}><Icon name="gear" /><span>设置</span></button>
+                <button type="button" className="topbar-menu-action" onClick={showSettings}><Icon name="gear" /><span>设置</span></button>
                 <HeaderLink href="/live" active={pathname === '/live'}>直播</HeaderLink>
                 <HeaderLink href="/about" active={pathname === '/about'}>关于</HeaderLink>
                 <ThemeToggle showLabel />
@@ -213,7 +207,6 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
         </div>
       </header>
 
-      <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </>
   );
@@ -225,11 +218,10 @@ export function SearchClearButton({ onClick }: { onClick: () => void }) {
   </button>;
 }
 
-function HeaderLink({ href, active, children, onNavigate }: { href: string; active: boolean; children: React.ReactNode; onNavigate?: () => void }) {
+function HeaderLink({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
   return (
     <Link
       href={href}
-      onNavigate={onNavigate}
       aria-current={active ? 'page' : undefined}
       className={cn(
         'header-link', active && 'is-active'

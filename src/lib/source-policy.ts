@@ -23,7 +23,11 @@ export function sourceIdentity(url: string): string {
 }
 
 export function sourceCheckFingerprint(source: SourceCheckTarget): string {
-  return JSON.stringify([sourcePreferenceKey(source.url), source.detail ? sourcePreferenceKey(source.detail) : '', source.scope]);
+  const { hg } = source;
+  const endpoint = [sourcePreferenceKey(source.url), source.detail ? sourcePreferenceKey(source.detail) : '', source.scope];
+  return JSON.stringify(hg
+    ? [...endpoint, hg.id, hg.origin, hg.version, hg.apiVersion, hg.channels, hg.imageDecrypt, hg.videoIdPattern, hg.capabilities]
+    : endpoint);
 }
 export function withSourcePreference(source: SourceConfig, preferences?: Record<string, boolean>): SourceConfig {
   const override = preferences?.[sourcePreferenceKey(source.url)];
@@ -39,18 +43,20 @@ export function animeAdapter(source: Pick<SourceConfig, 'url'>): AnimeAdapter | 
 export function isAnimeOnlySource(source: Pick<SourceConfig, 'url' | 'name' | 'scope'>): boolean {
   return source.scope === 'anime' || !!animeAdapter(source) || /樱花动漫|櫻花動漫|稀饭动漫|稀飯動漫|2k\s*动漫|girigiri|番茄动漫|森之屋动漫|叽哔动漫|海星动漫/i.test(source.name) || ['www.yinhuadm.cc', 'yinhuadm.cc', 'dm1.xfdm.pro'].includes(hostOf(source.url));
 }
+export function isFixedAdultSource(source: SourceConfig): boolean {
+  return source.isAdult === true || isAdultHgCatalog(source.hg);
+}
 export function sourceSupportsKind(source: SourceConfig, kind?: string): boolean {
-  const adultOnly = source.isAdult || source.adultOnly || isAdultHgCatalog(source.hg);
-  if (kind === 'adult') return !!adultOnly || source.hasAdultCatalog === true || !!source.adultCatalog?.ids?.length || !!source.adultCatalog?.names?.length;
-  if (adultOnly) return false;
+  const fixedAdult = isFixedAdultSource(source);
+  if (kind === 'adult') return source.hasAdultCatalog ??
+    Boolean(fixedAdult || source.adultOnly || source.adultCatalog?.ids?.length || source.adultCatalog?.names?.length);
+  if (fixedAdult || source.adultOnly || source.hasGeneralCatalog === false) return false;
   if (kind !== 'anime' && isAnimeOnlySource(source)) return false;
   const bound = Array.isArray(source.vodKinds) ? source.vodKinds : undefined;
   if (!bound) return true;
   if (kind === 'movie' || kind === 'tv' || kind === 'anime') return bound.includes(kind);
   return true;
 }
-export const MAX_SEARCH_SOURCES = 50;
-
 export function sourcesForKind(sources: SourceConfig[], kind?: string): SourceConfig[] {
   const eligible = sources.filter(source => sourceSupportsKind(source, kind));
   return eligible.sort((a, b) => Number(b.preferred === true) - Number(a.preferred === true));

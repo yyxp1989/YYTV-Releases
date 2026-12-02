@@ -9,7 +9,7 @@ import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { PlayerEpisodeList, PlayerPreferences, PlayerRateMenu, PlayerSidePanel } from '@/components/player-panels';
 import type { AudioNormalizationStatus } from '@/lib/audio-normalization';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/client-api';
 import { syncUserData } from '@/lib/user-sync';
 // 播放器（artplayer + hls.js）按需加载：拆出独立 chunk，不占首屏 First Load JS
@@ -25,6 +25,7 @@ import { Spinner } from '@/components/states';
 import { useAutoSource } from '@/components/use-auto-source';
 import { qualityLabel } from '@/lib/quality';
 import { buildCatalogUrl, buildWatchUrl } from '@/lib/utils';
+import { adultReturnPath } from '@/lib/adult-navigation';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
 import { skipMarkKey, validateSegment, type SkipSegment } from '@/lib/skip-marks';
@@ -53,7 +54,7 @@ import { playbackFormat } from '@/lib/playback-format';
 import { isAnimeEpisodeReference, isAnimeOnlySource, sourceSupportsKind } from '@/lib/source-policy';
 import { RECOMMEND_CATEGORIES } from '@/lib/recommend-catalog';
 import { matchEpisode } from '@/lib/auto-playback';
-import { isHgEpisodeReference } from '@/lib/hg-mapping';
+import { isHgEpisodeReference } from '@/lib/hg-episode-reference';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -75,6 +76,7 @@ function WatchContent() {
   const store = useAppStore();
   const { verified } = useAuth();
   const adult = searchParams.get('kind') === 'adult';
+  const returnPath = adultReturnPath(searchParams.get('returnTo'));
   const allowed = verified && (!adult || store.adultPageEnabled);
   const { toast } = useToast();
 
@@ -159,14 +161,11 @@ function WatchContent() {
     refetchOnWindowFocus: false, refetchOnReconnect: false, retry: 1,
   });
   const hgReference = isHgEpisodeReference(currentReference);
+  const queryClient = useQueryClient();
+  const hgPlaybackKey = ['hg-playback', currentReference];
   const hgPlaybackQuery = useQuery({
-    queryKey: ['hg-playback', currentReference],
-    queryFn: async ({ signal }) => {
-      const response = await fetch(currentReference, { signal, cache: 'no-store' });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload?.url) throw new Error(payload?.error || `播放地址解析失败（HTTP ${response.status}）`);
-      return payload as { url: string; headers?: Record<string, string>; isHls?: boolean };
-    },
+    queryKey: hgPlaybackKey,
+    queryFn: ({ signal }) => api.hgPlayback(currentReference, signal),
     enabled: Boolean(allowed && allowedSource && hgReference),
     staleTime: 30_000, gcTime: 60_000, retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
@@ -212,9 +211,10 @@ function WatchContent() {
   const currentEpisodeLabel = detailQuery.data?.episodeLabels?.[currentIndex] || searchParams.get('episode') || '';
   const refreshPlayback = async (signal: AbortSignal) => {
     if (hgReference) {
-      const refreshed = await hgPlaybackQuery.refetch();
+      const refreshed = await api.hgPlayback(currentReference, signal, true);
       if (signal.aborted) return undefined;
-      return playbackUrl(refreshed.data?.url || '');
+      queryClient.setQueryData(hgPlaybackKey, refreshed);
+      return playbackUrl(refreshed.url);
     }
     let reference = currentReference;
     if (!needsResolution && source && vodId) {
@@ -437,8 +437,8 @@ function WatchContent() {
   if ((adult && (!store.adultPageEnabled || !allowedSource)) || (source && !adult && !allowedSource)) {
     return <div className="flex min-h-screen items-center justify-center px-4">
       <div className="text-center">
-        <p className="mb-4 text-sm text-muted">{adult && !store.adultPageEnabled ? '成人分页已关闭' : '点播源不符合当前分类'}</p>
-        <Link href={adult && store.adultPageEnabled ? '/adult' : '/'} className="btn-primary">返回{adult && store.adultPageEnabled ? '成人' : '首页'}</Link>
+        <p className="mb-4 text-sm text-muted">{adult && !store.adultPageEnabled ? 'H 分页已关闭' : '点播源不符合当前分类'}</p>
+        <Link href={adult && store.adultPageEnabled ? returnPath : '/'} className="btn-primary">返回{adult && store.adultPageEnabled ? '成人' : '首页'}</Link>
       </div>
     </div>;
   }
@@ -460,7 +460,7 @@ function WatchContent() {
   return (
     <div className="watch-page">
       <header className={desktopMedia ? 'watch-header mac-content-toolbar' : 'watch-header'}>
-        <div className="watch-navigation"><BackButton kind={adult ? 'adult' : videoKind} /><HomeButton /></div>
+        <div className="watch-navigation"><BackButton kind={adult ? 'adult' : videoKind} returnPath={returnPath} /><HomeButton /></div>
         <div className="watch-heading"><h1 title={videoTitle}>{videoTitle}</h1><div className="watch-subtitle"><strong>{currentEpisodeLabel || (episodes.length ? `第 ${currentIndex + 1} 集` : '正在准备播放')}</strong><span>{automatic ? '自动优选' : '手动选择'} · {qualityLabel(store.qualityMap[qualityKey(sourceKey, vodId)]?.height) || '画质检测中'} · {source.name}</span></div></div>
         <div className="watch-tools">
           {!adult && <FollowButton item={{ title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, cover: detailQuery.data?.videoInfo.cover, kind: videoKind }} availability={detailQuery.data ? availabilityFromDetail(detailQuery.data, { sourceKey, sourceName: source.name, sourceUrl: source.url, vodId, name: videoTitle, year: detailQuery.data.videoInfo.year }, videoKind) : undefined} />}
@@ -542,14 +542,14 @@ function WatchContent() {
   );
 }
 
-function BackButton({ kind }: { kind: FollowKind | 'adult' }) {
+function BackButton({ kind, returnPath }: { kind: FollowKind | 'adult'; returnPath: string }) {
   const router = useRouter();
   const category = RECOMMEND_CATEGORIES.find((category) => category.id === kind);
   const label = `返回${kind === 'adult' ? '成人' : category?.label || '首页'}`;
   return (
     <button
       className="p-2 -ml-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
-      onClick={() => router.replace(kind === 'adult' ? '/adult' : buildCatalogUrl(kind))}
+      onClick={() => router.replace(kind === 'adult' ? returnPath : buildCatalogUrl(kind), { scroll: kind !== 'adult' })}
       aria-label={label}
       data-tooltip={label}
       data-tooltip-align="start"

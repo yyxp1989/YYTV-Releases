@@ -1,8 +1,7 @@
 'use client';
-import { HghubVisibilitySetting } from './hghub-visibility';
 import { HttpCachePanel } from './http-cache-panel';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
 import { Icon, type IconName } from './icon';
@@ -60,8 +59,18 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
 };
 
 const TAB_STORAGE_KEY = 'libretv-settings-tab';
+const OPEN_SETTINGS = 'yytv:open-settings';
+type SettingsTarget = 'profile-cleanup';
 
-export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function openSettings(target?: SettingsTarget) {
+  window.dispatchEvent(new CustomEvent(OPEN_SETTINGS, { detail: target }));
+}
+
+export function SourceManagerDrawer() {
+  const [open, setOpen] = useState(false);
+  const [focusCleanup, setFocusCleanup] = useState(false);
+  const cleanupScanButton = useRef<HTMLButtonElement>(null);
+  const onClose = useCallback(() => setOpen(false), []);
   const tabsId = useId();
   const panelId = `${tabsId}-panel`;
   const [primary, setPrimary] = useState<PrimaryTab>('sources');
@@ -106,6 +115,17 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
     }
   }, [primary, secondary]);
 
+  useEffect(() => {
+    const show = (event: Event) => {
+      const cleanup = (event as CustomEvent<SettingsTarget | undefined>).detail === 'profile-cleanup';
+      setFocusCleanup(cleanup);
+      if (cleanup) setPrimary('data');
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_SETTINGS, show);
+    return () => window.removeEventListener(OPEN_SETTINGS, show);
+  }, []);
+
   const current = secondary[primary];
 
   return (
@@ -116,6 +136,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       className="settings-drawer"
       width="max-w-[560px]"
       resetScrollKey={current}
+      initialFocusRef={focusCleanup ? cleanupScanButton : undefined}
       subheader={
         <div className="settings-navigation">
           <TabRow tabs={PRIMARY_TABS} value={primary} onChange={setPrimary} variant="primary" ariaLabel="设置分类" idPrefix={`${tabsId}-primary`} panelId={panelId} />
@@ -142,7 +163,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       {current === 'home' && <HomePanel />}
       {current === 'share' && <SourceSharing />}
       {current === 'books' && <BookSourcesPanel />}
-      {current === 'io' && <div className="settings-data-sections"><ProfileLocationPanel /><ProfileCleanupPanel /><HttpCachePanel /><ConfigIoPanel /></div>}
+      {current === 'io' && <div className="settings-data-sections"><ProfileLocationPanel /><ProfileCleanupPanel scanButtonRef={cleanupScanButton} /><HttpCachePanel /><ConfigIoPanel /></div>}
       </div>
     </Drawer>
   );
@@ -333,9 +354,8 @@ function HomePanel() {
           checked={store.doubanEnabled}
           onChange={(v) => store.updateSettings({ doubanEnabled: v })}
         />
-        <ToggleRow label="显示成人分页" checked={store.adultPageEnabled}
+        <ToggleRow label="显示 H 分页" checked={store.adultPageEnabled}
           onChange={adultPageEnabled => store.updateSettings({ adultPageEnabled })} />
-        <HghubVisibilitySetting />
         <p className="text-xs text-faint">首页按电影、剧集、动漫聚合影视榜单、豆瓣与 Bangumi，可筛选来源、年份、地区、题材和独立评分，自动记住各分类的筛选。</p>
       </div>
     </section>

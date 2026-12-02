@@ -72,8 +72,29 @@ async function request(origin: string, pathname: string, init: RequestInit, time
     cache: 'no-store',
     redirect: 'error',
   });
-  const text = await response.text();
-  if (text.length > MAX_RESPONSE_BYTES) throw new Error('hg 接口响应过大');
+  if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('hg 接口响应过大');
+  }
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = '';
+  if (reader) {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_RESPONSE_BYTES) throw new Error('hg 接口响应过大');
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
   return { status: response.status, ok: response.ok, text, headers: response.headers };
 }
 
@@ -240,7 +261,7 @@ export interface HgVideo {
   cover?: string;
   episode_count?: number;
   total_episodes?: number;
-  duration?: number;
+  duration?: number | string;
   description?: string;
   tags?: unknown;
   author?: { name?: string };
@@ -275,8 +296,9 @@ export interface HgPlayback {
 
 const listOrEmpty = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-export async function hgHome(origin: string, { page = 1, size = 6, signal }: { page?: number; size?: number; signal?: AbortSignal } = {}): Promise<HgList> {
-  const data = await hgCall(origin, { scope: 'public', method: 'GET', path: `/api/videos?page=${page}&size=${size}`, signal });
+export async function hgHome(origin: string, { page = 1, size = 6, tag, signal }: { page?: number; size?: number; tag?: string; signal?: AbortSignal } = {}): Promise<HgList> {
+  const path = tag ? `/api/videos/tag/${encodeURIComponent(tag)}?page=${page}&size=${size}&sort=latest` : `/api/videos?page=${page}&size=${size}`;
+  const data = await hgCall(origin, { scope: 'public', method: 'GET', path, signal });
   return { items: listOrEmpty((data as HgList)?.items) as HgVideo[], pagination: (data as HgList)?.pagination };
 }
 

@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { POST } from './route';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchUpstream } from '@/lib/fetch-utils';
+import { hgDetail, hgHome, hgPlayback } from '@/lib/hg-edge';
 import { probePlayback } from '@/lib/playback-probe';
 import { searchAnimeSource, detailAnimeSource, resolveAnimeEpisode } from '@/lib/anime-provider';
 import { filterAdultResults, parseSearchList } from '@/lib/cms-parser';
@@ -10,11 +11,12 @@ import { adultVodCatalog, parseVodSourceCategories } from '@/lib/vod-source-cate
 vi.mock('@/lib/api-guard', () => ({ guardRequest: () => null }));
 vi.mock('@/lib/ssrf', () => ({ checkUpstreamAllowed: vi.fn(async () => ({ ok: true })) }));
 vi.mock('@/lib/fetch-utils', () => ({ fetchUpstream: vi.fn() }));
+vi.mock('@/lib/hg-edge', () => ({ hgDetail: vi.fn(), hgHome: vi.fn(), hgPlayback: vi.fn() }));
 vi.mock('@/lib/playback-probe', () => ({ probePlayback: vi.fn() }));
 vi.mock('@/lib/anime-provider', () => ({ searchAnimeSource: vi.fn(), detailAnimeSource: vi.fn(), resolveAnimeEpisode: vi.fn() }));
 
-const run = (url = 'https://catalog.example/api.php?region=demo&wd=old') => POST(new Request('https://app.test/api/source/test', {
-  method: 'POST', body: JSON.stringify({ url }),
+const run = (url = 'https://catalog.example/api.php?region=demo&wd=old', hg?: unknown) => POST(new Request('https://app.test/api/source/test', {
+  method: 'POST', body: JSON.stringify({ url, hg }),
 })).then(response => response.json());
 const rows = [{ vod_id: '11', vod_name: '例剧', vod_play_url: '第一集$https://cdn.example/a.m3u8' }];
 const classes = [{ type_id: 2, type_name: '连续剧' }, { type_id: 5, type_pid: 2, type_name: '欧美' },
@@ -34,7 +36,7 @@ it('separates HTTP 200 login errors, malformed objects and valid empty catalogs'
   vi.mocked(fetchUpstream).mockResolvedValueOnce(Response.json({ success: true }));
   expect(await run()).toMatchObject({ status: 'invalid' });
   vi.mocked(fetchUpstream).mockResolvedValueOnce(Response.json({ code: 1, list: [], class: classes }));
-  expect(await run()).toMatchObject({ status: 'no-sample', count: 0, categories: expect.arrayContaining([{ name: '韩剧', kind: 'tv', typeId: '6' }]) });
+  expect(await run()).toMatchObject({ status: 'no-sample', count: 0, categoryEvidence: 'sample', categories: expect.arrayContaining([{ name: '韩剧', kind: 'tv', typeId: '6' }]) });
   expect(probePlayback).not.toHaveBeenCalled();
 });
 
@@ -53,7 +55,7 @@ it('reads categories and falls back to a second title if only the first sample i
   }] })).mockResolvedValueOnce(Response.json({ class: classes }));
   vi.mocked(probePlayback).mockResolvedValueOnce({ playable: false, error: '清单损坏' })
     .mockResolvedValueOnce({ playable: true, height: 720 });
-  expect(await run()).toMatchObject({ status: 'playable', sampleTitle: '例剧二', height: 720, categories: [
+  expect(await run()).toMatchObject({ status: 'playable', sampleTitle: '例剧二', height: 720, categoryEvidence: 'catalog', categories: [
     { name: '连续剧', kind: 'tv', typeId: '2' }, { name: '欧美', kind: 'tv', typeId: '5' }, { name: '韩剧', kind: 'tv', typeId: '6' },
     { name: '美剧', kind: 'tv', typeId: '7' }, { name: '日剧', kind: 'tv', typeId: '8' },
     { name: '日韩动漫', kind: 'anime', typeId: '3' }, { name: '喜剧片', kind: 'movie', typeId: '4' },
@@ -74,7 +76,7 @@ it('returns real catalog titles and class names even when the media sample does 
     { title: '湖畔剧院', category: '喜剧片', year: '2024' },
     { title: '另一部剧', category: '欧美' },
   ] });
-  expect(fetchUpstream).toHaveBeenCalledTimes(1);
+  expect(fetchUpstream).toHaveBeenCalledTimes(2);
   expect(probePlayback).toHaveBeenCalledTimes(2);
 });
 
@@ -142,4 +144,20 @@ it('separates adult descendants with the same display name as an ordinary catego
   expect(await run()).toMatchObject({ catalogSamples: [
     { title: '成人组测试条目', adult: true }, { title: '普通电影测试条目', category: '欧美' },
   ] });
+});
+
+it('checks extensionless HG sources using their metadata and tries another sample when the playlist is unreadable', async () => {
+  const meta = { id: 'sample.hg', name: '样例源', version: '1.0', origin: 'https://hg.example', channels: [] };
+  vi.mocked(hgHome).mockResolvedValueOnce({ items: [{ id: 10, title: '第一个样本' }, { id: 11, title: '第二个样本' }] });
+  vi.mocked(hgDetail).mockResolvedValueOnce({ id: 10, episodes: [{ ep_num: 3 }] })
+    .mockResolvedValueOnce({ id: 11, episodes: [{ ep_num: 8 }] });
+  vi.mocked(hgPlayback).mockResolvedValueOnce({ streams: { main: 'https://media.example/broken.m3u8' } })
+    .mockResolvedValueOnce({ streams: { main: 'https://media.example/sample.mp4' } });
+  vi.mocked(probePlayback).mockResolvedValueOnce({ playable: false, error: '播放列表没有视频分片' })
+    .mockResolvedValueOnce({ playable: true, height: 720 });
+  expect(await run('https://feed.example/current', meta)).toMatchObject({ status: 'playable', sampleTitle: '第二个样本', height: 720 });
+  expect(hgPlayback).toHaveBeenNthCalledWith(1, meta.origin, '10', 3, expect.any(AbortSignal));
+  expect(hgPlayback).toHaveBeenNthCalledWith(2, meta.origin, '11', 8, expect.any(AbortSignal));
+  expect(probePlayback).toHaveBeenLastCalledWith('https://media.example/sample.mp4', expect.any(AbortSignal));
+  expect(fetchUpstream).not.toHaveBeenCalled();
 });

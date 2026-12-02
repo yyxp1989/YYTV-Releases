@@ -93,14 +93,14 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
   // 先去重再截断：上限按去重后的有效条目计，前段重复不挤占名额
   const seenVod = new Set<string>();
   const sources: SourceListPayload['sources'] = [];
-  let duplicates = 0;
+  let duplicates = 0, truncated = 0;
   for (const s of rawVod) {
     const url = normalizeUrl(s?.url, true);
     if (!url) continue;
     const identity = sourceIdentity(url);
     if (seenVod.has(identity)) { duplicates++; continue; }
-    if (sources.length >= MAX_VOD_SOURCES) continue;
     seenVod.add(identity);
+    if (sources.length >= MAX_VOD_SOURCES) { truncated++; continue; }
     const vodGroup = sourceGroupLabel(s);
     sources.push({
       name: optionalString(s?.name) || hostnameOf(url),
@@ -117,10 +117,10 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
   const seenLive = new Set<string>();
   const liveSources: SourceListPayload['liveSources'] = [];
   for (const s of rawLive) {
-    if (liveSources.length >= MAX_LIVE_SOURCES) break;
     const url = normalizeUrl(s?.url, false);
     if (!url || seenLive.has(url)) continue;
     seenLive.add(url);
+    if (liveSources.length >= MAX_LIVE_SOURCES) { truncated++; continue; }
     const epg = normalizeUrl(s?.epg, false);
     liveSources.push({
       name: optionalString(s?.name) || hostnameOf(url),
@@ -131,5 +131,8 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
 
   const name = asObject ? optionalString(asObject.name) : undefined;
 
-  return { name, sources, liveSources, ...(duplicates ? { duplicates } : {}) };
+  return {
+    name, sources, liveSources, ...(duplicates ? { duplicates } : {}),
+    ...(truncated ? { stats: { format: 'libretv', skipped: 0, skippedByReason: {}, truncated } } : {}),
+  };
 }

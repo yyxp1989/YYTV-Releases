@@ -42,8 +42,6 @@ let pendingFollowId = null;
 let reservationLoginReady = false;
 let reservationLoginReason = null;
 let bookLogins;
-const { HGHub, ORIGIN: HGHUB_ORIGIN } = require('./hghub.cjs');
-let hghub;
 const { Hongguo, ROUTE: HONGGUO_ROUTE, registerHongguoSchemes } = require('./hongguo.cjs');
 registerHongguoSchemes();
 let hongguo;
@@ -242,11 +240,12 @@ async function startBackend() {
 }
 
 async function routeRequest(request) {
-  if (new URL(request.url).origin === HGHUB_ORIGIN) return hghub.route(request);
   if (!isAppUrl(request.url)) return net.fetch(request, { bypassCustomProtocolHandlers: true });
   // No credential is exposed to the renderer or to external domains. Keep a stable
   // HTTPS origin for IndexedDB/Cache Storage even when the backend port changes.
   const url = new URL(request.url);
+  // The updater may reopen the retired page from the previous installation.
+  if (url.pathname === '/hghub' || url.pathname === '/hghub/') return Response.redirect(APP_ORIGIN + '/');
   if (url.pathname === COVER_ROUTE) return hongguoCover(request, url);
   const headers = new Headers(request.headers);
   for (const name of ['host', 'connection', 'content-length', 'cookie', 'origin', 'x-yytv-book-login']) headers.delete(name);
@@ -268,11 +267,11 @@ function configureSession() {
   const ses = session.defaultSession;
   ses.protocol.handle('https', routeRequest);
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    callback((isAppUrl(details.requestingUrl) || details.requestingUrl?.startsWith(HGHUB_ORIGIN + '/')) &&
+    callback(isAppUrl(details.requestingUrl) &&
       ['fullscreen', 'clipboard-sanitized-write'].includes(permission));
   });
   ses.setPermissionCheckHandler((_contents, permission, origin) => {
-    return (isAppUrl(origin) || origin === HGHUB_ORIGIN) && ['fullscreen', 'clipboard-sanitized-write'].includes(permission);
+    return isAppUrl(origin) && ['fullscreen', 'clipboard-sanitized-write'].includes(permission);
   });
   ses.on('will-download', (_event, item) => {
     item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename())) });
@@ -283,7 +282,6 @@ function configureSession() {
     event.sender.paste();
     return true;
   });
-  ipcMain.handle('libretv:hghub-hidden', event => { assertTrusted(event); return hghub.hidden; });
   const assertHongguoTab = event => {
     assertTrusted(event);
     if (quitting || profileRelocating || new URL(event.senderFrame.url).pathname !== HONGGUO_ROUTE) {
@@ -370,18 +368,6 @@ function configureSession() {
       return hongguo.downloadPrefs({ name_format: input.format });
     }
     throw new Error('无效的短剧下载设置');
-  });
-  ipcMain.handle('libretv:hghub-set-hidden', async (event, hidden, password) => {
-    assertTrusted(event);
-    if (quitting || profileRelocating) throw new Error('请稍后重试');
-    const result = await hghub.setHidden(hidden, password);
-    if (!result.error && !event.sender.isDestroyed()) event.sender.send('libretv:hghub-visibility', result.hidden);
-    return result;
-  });
-  ipcMain.handle('libretv:hghub-open', (event, userEntry) => {
-    assertTrusted(event);
-    if (quitting || new URL(event.senderFrame.url).pathname !== '/hghub') throw new Error('请从 HGhub 分页打开');
-    return hghub.open(userEntry === true);
   });
   ipcMain.handle('libretv:legacy-sources', (event, keys) => {
     assertTrusted(event);
@@ -527,17 +513,6 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!isAppUrl(url)) { event.preventDefault(); openExternal(url); }
   });
-  mainWindow.webContents.on('will-frame-navigate', event => {
-    if (event.isMainFrame) return;
-    const isHghub = url => {
-      try { return new URL(url).origin === HGHUB_ORIGIN; } catch { return false; }
-    };
-    if (isHghub(event.url)) {
-      if (new URL(mainWindow.webContents.getURL()).pathname !== '/hghub') event.preventDefault();
-    } else if (isHghub(event.frame?.url)) {
-      event.preventDefault();
-    }
-  });
   mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
   mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
@@ -557,22 +532,16 @@ function createWindow() {
   mainWindow.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
     if (!isMainFrame) return;
     updateWindowButtons(url);
-    if (!isAppUrl(url) || new URL(url).pathname !== '/hghub') hghub.close();
     if (!isAppUrl(url) || new URL(url).pathname !== HONGGUO_ROUTE) hongguo.leave();
   });
   mainWindow.webContents.on('did-start-navigation', (event) => {
-    if (event.isMainFrame && !event.isSameDocument) {
-      hghub.close();
-      hongguo.leave();
-    }
+    if (event.isMainFrame && !event.isSameDocument) hongguo.leave();
   });
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
-    hghub.close();
     hongguo.leave();
     log(`Renderer exited: ${details.reason}`);
   });
   mainWindow.on('closed', () => {
-    hghub.close();
     hongguo.leave();
     mainWindow = null;
     if (hongguo.scope && !quitting) app.quit();
@@ -608,7 +577,12 @@ if (profileSetupError) {
 else {
   try {
     const idFile = app.isPackaged ? path.join(process.resourcesPath, 'server-build-id') : path.resolve(__dirname, '../.desktop/server/.next/BUILD_ID');
-    profileCleanup = new ProfileCleanup(app.getPath('userData'), bundlePath, idFile);
+    const appDataOverride = process.env.LIBRETV_DESKTOP_APP_DATA_DIR;
+    const isolatedProfile = !!(process.env.LIBRETV_DESKTOP_DATA_DIR || appDataOverride);
+    profileCleanup = new ProfileCleanup(app.getPath('userData'), bundlePath, idFile, {
+      appData: appDataOverride || (isolatedProfile ? undefined : app.getPath('appData')),
+      library: isolatedProfile ? undefined : path.join(app.getPath('home'), 'Library'),
+    });
     const prefix = '--yytv-profile-cleanup=';
     const argument = process.argv.find(arg => arg.startsWith(prefix));
     if (argument && !process.argv.some(arg => arg.startsWith('--yytv-update-'))) profileCleanupResult = profileCleanup.consume(argument.slice(prefix.length));
@@ -621,7 +595,6 @@ else {
     event.preventDefault();
     if (quitting) return;
     quitting = true;
-    hghub?.stop();
     const stopUpdate = updater?.stop();
     const stopBackend = () => new Promise(resolve => {
       if (!backend) { resolve(); return; }
@@ -664,18 +637,8 @@ else {
       copyright: 'LibreTV contributors · AGPL-3.0-or-later',
       credits: '二次开发作者：YY\n原项目：LibreSpark / LibreTV',
     });
-    const hghubResources = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../.desktop');
-    hghub = new HGHub({
-      configFile: path.join(app.getPath('userData'), 'HGhubHost', 'visibility.json'),
-      updatesDir: process.env.LIBRETV_DESKTOP_DATA_DIR
-        ? path.join(app.getPath('userData'), 'HGhubModules')
-        : path.join(app.getPath('appData'), 'YYTV HGhub', 'Modules'),
-      bundledDir: path.join(hghubResources, 'hghub'),
-      builder: path.join(app.isPackaged ? process.resourcesPath : __dirname, app.isPackaged ? 'hghub-build/build.cjs' : 'hghub/build.cjs'),
-    });
-    await hghub.initialize();
     hongguo = new Hongguo({
-      bundled: path.join(hghubResources, 'hongguo'),
+      bundled: app.isPackaged ? path.join(process.resourcesPath, 'hongguo') : path.resolve(__dirname, '../.desktop/hongguo'),
       directory: path.join(app.getPath('userData'), 'Hongguo'),
       log,
       onReservationLogin: reason => {

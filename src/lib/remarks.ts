@@ -38,6 +38,7 @@ function episodeCount(text: string): number {
 export function formatRemarks(raw?: string): string | undefined {
   const text = raw?.trim();
   if (!text) return undefined;
+  if (/^计划\s*\d+\s*集$/.test(text)) return text;
 
   const finished = isFinished(text);
   const count = episodeCount(text);

@@ -1,7 +1,7 @@
 'use client';
 import { lockBodyScroll } from '@/lib/body-scroll-lock';
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
 
@@ -32,6 +32,7 @@ export function Drawer({
   footer,
   closeOnOverlay = true,
   resetScrollKey,
+  initialFocusRef,
   modal = true,
   mobileSheet = false,
   panelStyle,
@@ -59,6 +60,7 @@ export function Drawer({
   closeOnOverlay?: boolean;
   /** 该值变化时内容区滚回顶部（如切换设置分组 / 面板） */
   resetScrollKey?: string;
+  initialFocusRef?: RefObject<HTMLElement | null>;
   /**
    * 是否模态（默认 true）。false 时不渲染遮罩、不锁 body 滚动、不做 focus trap，
    * 抽屉以外的页面照常可见可点——用于必须同时看背景内容的场景。
@@ -108,12 +110,17 @@ export function Drawer({
 
   // 打开后把焦点移入抽屉，保证键盘用户不从背景页开始
   useEffect(() => {
-    if (!mounted || !modal) return;
+    if (!open || !mounted || !modal) return;
     const panel = panelRef.current;
     if (!panel) return;
-    const first = panel.querySelector<HTMLElement>(FOCUSABLE);
-    (first ?? panel).focus();
-  }, [mounted, modal]);
+    const target = initialFocusRef?.current;
+    if (target) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center', inline: 'nearest' });
+    } else {
+      (panel.querySelector<HTMLElement>(FOCUSABLE) ?? panel).focus();
+    }
+  }, [open, mounted, modal, initialFocusRef]);
 
   // Esc 关闭 + Tab 循环（焦点不逃逸到背景页面）
   useEffect(() => {

@@ -350,3 +350,57 @@ it('reads adult category IDs on a mixed source and excludes its regular rows fro
   expect((await request({ wd: '验收条目', kind: 'adult' })).list.map(row => row.vodId).sort()).toEqual(['2', '3']);
   expect((await request({ wd: '验收条目', kind: 'movie' })).list.map(row => row.vodId)).toEqual(['1', '1']);
 });
+
+it('reports more browse pages until the final upstream page and allows retry on a total source failure', async () => {
+  const source = { key: 'waterfall', name: '分页源', url: 'https://cms.example.com/waterfall', adultOnly: true };
+  const request = (browsePage: number) => POST(makeRequest({ wd: '', kind: 'adult', browsePage, sources: [source] }));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const page = Number(new URL(String(input)).searchParams.get('pg'));
+    if (page === 3) return new Response('暂时不可用', { status: 503 });
+    return new Response(cmsList([{ vod_id: page, vod_name: '分页验收条目' }], 2));
+  }));
+  expect(await (await request(1)).json()).toMatchObject({ hasMore: true });
+  expect(await (await request(2)).json()).toMatchObject({ hasMore: false });
+  expect((await request(3)).status).toBe(502);
+});
+
+it('browses all configured categories beyond page twenty and retries only failed categories', async () => {
+  const source = { key: 'wide', name: '多类目源', url: 'https://cms.example.com/wide',
+    adultCatalog: { ids: ['31', '32', '33', '34', '35'], names: [] } };
+  let recovered = false;
+  const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+    const params = new URL(String(input)).searchParams;
+    const category = params.get('t');
+    expect(params.get('pg')).toBe('21');
+    if (category === '35' && !recovered) return new Response(null, { status: 503 });
+    return new Response(cmsList([{ vod_id: Number(category), type_id: Number(category), vod_name: '样例' }], category === '35' ? 23 : 21));
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+  const browse = () => POST(makeRequest({ wd: '', sources: [source], kind: 'adult', browsePage: 21 })).then(res => res.json() as Promise<SearchResponse>);
+  const partial = await browse();
+  expect(partial.list).toHaveLength(4);
+  expect(partial.failures).toHaveLength(1);
+  expect(partial.hasMore).toBe(true);
+  recovered = true;
+  const complete = await browse();
+  expect(complete.list).toHaveLength(5);
+  expect(complete.failures).toEqual([]);
+  expect(complete.hasMore).toBe(true);
+  expect(fetchSpy).toHaveBeenCalledTimes(6);
+});
+
+it('includes sources after the first fifty in the streaming search', async () => {
+  const sources = Array.from({ length: 51 }, (_, index) => ({
+    key: `coverage-${index}`, name: `测试源 ${index}`, url: `https://cms.example.com/coverage/${index}`,
+  }));
+  const visited = new Set<string>();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname;
+    visited.add(path);
+    return new Response(cmsList([{ vod_id: 1, vod_name: path.endsWith('/50') ? '唯一命中' : '其余条目' }]));
+  }));
+  const response = await POST(makeRequest({ wd: '唯一命中', sources, includeBackups: true }, true));
+  const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line) as SearchStreamEvent);
+  expect(visited.size).toBe(51);
+  expect(events.at(-1)).toMatchObject({ type: 'done', list: [expect.objectContaining({ sourceKey: 'coverage-50' })] });
+});

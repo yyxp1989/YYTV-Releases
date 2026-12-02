@@ -1,3 +1,7 @@
+.short-drama-page { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.short-drama-page > main { min-height: 0; }
+.short-drama-page-status { height: 100%; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; color: rgb(var(--c-muted)); }
+
 .short-drama-main {
   display: flex;
   flex-direction: column;

@@ -2,15 +2,16 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceCheckRecord, SourceSearchOutcome } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceCheckRecord, SourceCheckTarget, SourceSearchOutcome } from './types';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
 import { clearLiveProbeResultsDb, loadLiveProbeResults, saveLiveProbeResults } from './db';
 import { PERSIST_KEY, createThrottledStorage } from './persist-storage';
-import { newImportedSourceKey, sourceCheckFingerprint, sourceIdentity, sourcePreferenceKey, withSourcePreference } from './source-policy';
-import { BUILT_IN_VOD_TAGS, DEFAULT_VOD_SOURCE_BINDINGS, normalizeVodSourceBindings, vodTagOptions, withVodSourceBindings, type VodSourceBindings, type VodSourceTagId, type VodSourceTags } from './vod-source-tags';
+import { isFixedAdultSource, newImportedSourceKey, sourceCheckFingerprint, sourceIdentity, sourcePreferenceKey, withSourcePreference } from './source-policy';
+import { BUILT_IN_VOD_TAGS, DEFAULT_VOD_SOURCE_BINDINGS, manualVodTags, normalizeVodSourceBindings, vodTagOptions, withVodSourceBindings, type VodBindingTag, type VodCategoryUsageEdits, type VodSourceBindings, type VodSourceTagEdits, type VodSourceTagId, type VodSourceTags } from './vod-source-tags';
 import { validateSourceUrl } from './utils';
 import { DEFAULT_AUDIO_NORMALIZATION, normalizeAudioSettings, type AudioNormalizationSettings } from './audio-normalization';
+import { defaultAdultContentFilters, normalizeAdultContentFilters, restoreAdultContentFilters, type AdultContentFilters } from './adult-content-filters';
 
 /**
  * 全局设置（zustand + localStorage 持久化）。
@@ -24,6 +25,7 @@ export interface AppSettings {
   sourcePreferences: Record<string, boolean>;
   yellowFilter: boolean;
   adultPageEnabled: boolean;
+  adultContentFilters: AdultContentFilters;
   adFilter: boolean;
   audioNormalization: AudioNormalizationSettings;
   doubanEnabled: boolean;
@@ -226,14 +228,16 @@ interface AppState extends AppSettings {
   vodSourceTags: VodSourceTags;
   vodSourceBindings: VodSourceBindings;
   setVodSourceBindings: (bindings: VodSourceBindings) => void;
-  saveVodSourceTags: (updates: Record<string, VodSourceTagId[]>, newNames: string[]) => void;
+  saveVodSourceTags: (
+    updates: Record<string, VodSourceTagEdits>, newNames: string[], usage?: Record<string, VodCategoryUsageEdits>,
+  ) => void;
   recordSourceChecks: (results: Record<string, SourceCheckRecord>) => void;
   /** 画质缓存（按 `sourceKey:vodId`）：播放实测与搜索时懒探测共用一份 */
   qualityMap: Record<string, QualityEntry>;
   /** 已出现过的 env 预置订阅 URL（持久化：用户删除后不再被自动加回） */
   envSubsSeen: string[];
   addCustomApi: (api: Omit<SourceConfig, 'key'> & { key?: string }) => void;
-  updateCustomApi: (key: string, patch: Partial<SourceConfig>) => void;
+  updateCustomApi: (key: string, patch: Partial<SourceCheckTarget & { isAdult?: boolean }>) => SourceConfig | undefined;
   /** 删除点播源；返回被删快照供撤销，key 不存在时返回 null */
   removeCustomApi: (key: string) => RemovedSourceSnapshot | null;
   removeCustomApis: (keys: string[]) => number;
@@ -311,11 +315,11 @@ export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSub
   return [...state.liveEnvSources, ...state.liveSubscriptions.map((s) => ({ key: `sub_${s.url}`, name: s.name || s.url, url: s.url, epg: s.epg }))];
 }
 
-function nextCustomKey(apiList: SourceConfig[]): string {
-  let i = 0;
-  const used = new Set(apiList.map((a) => a.key));
-  while (used.has(`custom_${i}`)) i++;
-  return `custom_${i}`;
+function mergeCategoryEvidence(previous: SourceCheckRecord['categories'], current: SourceCheckRecord['categories']) {
+  if (!previous?.length || !current?.length) return current?.length ? current : previous;
+  const categories = new Map([...previous, ...current].map(category =>
+    [JSON.stringify([category.kind, category.typeId, category.name]), category]));
+  return [...categories.values()];
 }
 
 /**
@@ -350,6 +354,7 @@ export const useAppStore = create<AppState>()(
       sourcePreferences: {},
       yellowFilter: true,
       adultPageEnabled: false,
+      adultContentFilters: defaultAdultContentFilters(),
       adFilter: true,
       audioNormalization: { ...DEFAULT_AUDIO_NORMALIZATION },
       doubanEnabled: true,
@@ -368,7 +373,7 @@ export const useAppStore = create<AppState>()(
 
       addCustomApi: (api) => {
         const list = get().customAPIs;
-        const entry: SourceConfig = { ...api, key: api.key || nextCustomKey(list) };
+        const entry: SourceConfig = { ...api, key: api.key || newImportedSourceKey() };
         // 成人内容过滤开启时，成人源默认不勾选（用户可在关闭过滤后手动勾选）
         const selectable = !(entry.isAdult && get().yellowFilter && !get().adultPageEnabled);
         set({
@@ -378,19 +383,27 @@ export const useAppStore = create<AppState>()(
       },
 
       updateCustomApi: (key, patch) => {
-        // 源被标记为成人内容且过滤开启时，同步取消勾选
-        const drop = patch.isAdult === true && get().yellowFilter && !get().adultPageEnabled;
-        const previous = get().customAPIs.find((a) => a.key === key);
-        const preferences = { ...get().sourcePreferences };
-        if (previous && patch.url) {
-          const before = sourcePreferenceKey(previous.url), after = sourcePreferenceKey(patch.url);
+        const state = get();
+        const previous = state.customAPIs.find(source => source.key === key);
+        if (!previous) return;
+        const addressChanged = !!patch.url && sourceIdentity(previous.url) !== sourceIdentity(patch.url);
+        const owner = addressChanged && state.subscriptions.find(sub => keyBelongsToSubscription(key, subKeyPrefix(sub.url)));
+        const updated: SourceConfig = addressChanged
+          ? { key: newImportedSourceKey(owner ? subKeyPrefix(owner.url) : undefined), name: previous.name,
+            url: patch.url!, preferred: previous.preferred, vodGroup: previous.vodGroup, ...patch }
+          : { ...previous, ...patch };
+        const preferences = { ...state.sourcePreferences };
+        if (addressChanged) {
+          const before = sourcePreferenceKey(previous.url), after = sourcePreferenceKey(updated.url);
           if (typeof preferences[before] === 'boolean' && typeof preferences[after] !== 'boolean') preferences[after] = preferences[before];
         }
+        const drop = isFixedAdultSource(updated) && state.yellowFilter && !state.adultPageEnabled;
         set({
-          customAPIs: get().customAPIs.map((a) => (a.key === key ? { ...a, ...patch } : a)),
+          customAPIs: state.customAPIs.map(source => source.key === key ? updated : source),
           sourcePreferences: preferences,
-          selectedKeys: drop ? get().selectedKeys.filter((k) => k !== key) : get().selectedKeys,
+          selectedKeys: state.selectedKeys.flatMap(selected => selected !== key ? [selected] : drop ? [] : [updated.key]),
         });
+        return updated;
       },
 
       removeCustomApi: (key) => {
@@ -556,7 +569,7 @@ export const useAppStore = create<AppState>()(
         }
         const changed = prevOwned.length !== incoming.length || incoming.some(source => {
           const old = previous.get(sourceIdentity(source.url));
-          return !old || old.name !== source.name || old.detail !== source.detail || old.scope !== source.scope ||
+          return !old || old.name !== source.name || sourceCheckFingerprint(old) !== sourceCheckFingerprint(source) ||
             old.isAdult !== source.isAdult || old.vodGroup !== source.vodGroup;
         });
         set({
@@ -585,9 +598,11 @@ export const useAppStore = create<AppState>()(
         for (const { entry, selected: wasSelected, check } of subscription.previousVod) {
           const identity = sourceIdentity(entry.url), existing = current.get(identity);
           if (excluded.has(identity) || occupiedUrls.has(identity) || occupiedKeys.has(entry.key)) continue;
-          restored.push(existing ? { ...entry, key: existing.key, preferred: existing.preferred } : entry);
-          if (!(entry.isAdult && state.yellowFilter && !state.adultPageEnabled) && (existing ? state.selectedKeys.includes(existing.key) : wasSelected)) selected.push(existing?.key ?? entry.key);
-          if (!existing && check?.fingerprint === sourceCheckFingerprint(entry)) checks[entry.key] = check;
+          const key = existing?.key ?? entry.key;
+          restored.push(existing ? { ...entry, key, preferred: existing.preferred } : entry);
+          if (!(entry.isAdult && state.yellowFilter && !state.adultPageEnabled) && (existing ? state.selectedKeys.includes(key) : wasSelected)) selected.push(key);
+          const fingerprint = sourceCheckFingerprint(entry);
+          if (checks[key]?.fingerprint !== fingerprint && check?.fingerprint === fingerprint) checks[key] = check;
         }
         set({
           customAPIs: [...outside, ...restored],
@@ -774,23 +789,57 @@ export const useAppStore = create<AppState>()(
         clearLiveProbeResultsDb().catch(() => {});
       },
 
-      saveVodSourceTags: (updates, newNames) => {
+      saveVodSourceTags: (updates, newNames, usage = {}) => {
         const state = get();
         const current = state.vodSourceTags;
         const options = vodTagOptions([...current.names, ...newNames]);
         const allowed = new Set(options.map(tag => tag.id));
         const assignments = { ...current.assignments };
         const additionalAssignments = { ...current.additionalAssignments };
-        const installed = new Set([...state.customAPIs, ...state.envSources].map(source => sourceIdentity(source.url)));
-        for (const [url, tags] of Object.entries(updates)) {
-          if (!installed.has(url)) continue;
-          const [first, ...additional] = [...new Set(tags.filter(tag => allowed.has(tag)))];
+        const excludedAssignments = { ...current.excludedAssignments };
+        const installed = new Map([...state.envSources, ...state.customAPIs].map(source => [sourceIdentity(source.url), source]));
+        for (const [url, edits] of Object.entries(updates)) {
+          const source = installed.get(url);
+          if (!source) continue;
+          const manual = new Set(manualVodTags(current, url));
+          const excluded = new Set(excludedAssignments[url] ?? []);
+          for (const [key, selected] of Object.entries(edits)) {
+            const tag = key as VodSourceTagId;
+            if (!allowed.has(tag) || (tag === 'adult' && isFixedAdultSource(source))) continue;
+            if (selected) {
+              manual.add(tag);
+              excluded.delete(tag);
+            } else {
+              manual.delete(tag);
+              if (!tag.startsWith('custom:')) excluded.add(tag);
+            }
+          }
+          const [first, ...additional] = manual;
           if (first) assignments[url] = first;
           else delete assignments[url];
           if (additional.length) additionalAssignments[url] = additional;
           else delete additionalAssignments[url];
+          if (excluded.size) excludedAssignments[url] = [...excluded];
+          else delete excludedAssignments[url];
         }
-        set({ vodSourceTags: { names: options.slice(BUILT_IN_VOD_TAGS.length).map(tag => tag.name), assignments, additionalAssignments } });
+        const disabledCategories = { ...current.disabledCategories };
+        for (const [url, edits] of Object.entries(usage)) {
+          if (!installed.has(url)) continue;
+          const disabled = new Set(disabledCategories[url] ?? []);
+          for (const [key, enabled] of Object.entries(edits)) {
+            const category = key as VodBindingTag;
+            if (category !== 'unknown' && !allowed.has(category)) continue;
+            if (enabled) disabled.delete(category);
+            else disabled.add(category);
+          }
+          if (disabled.size) disabledCategories[url] = [...disabled];
+          else delete disabledCategories[url];
+        }
+        set({ vodSourceTags: {
+          names: options.slice(BUILT_IN_VOD_TAGS.length).map(tag => tag.name), assignments, additionalAssignments,
+          ...(Object.keys(excludedAssignments).length > 0 && { excludedAssignments }),
+          ...(Object.keys(disabledCategories).length > 0 && { disabledCategories }),
+        } });
       },
 
       recordSourceChecks: (results) => {
@@ -800,7 +849,12 @@ export const useAppStore = create<AppState>()(
           const previous = state.sourceChecks[source.key], current = results[source.key];
           const prior = previous?.fingerprint === fingerprint ? previous : undefined;
           const entry = current?.fingerprint === fingerprint && (!prior || current.checkedAt >= prior.checkedAt)
-            ? { ...current, categories: current.categories ?? prior?.categories, catalogSamples: current.catalogSamples ?? prior?.catalogSamples }
+            ? { ...current,
+              categories: current.categoryEvidence === 'catalog' && current.categories?.length
+                ? current.categories : mergeCategoryEvidence(prior?.categories, current.categories),
+              categoryEvidence: current.categories?.length && current.categoryEvidence === 'catalog' ? 'catalog' : prior?.categoryEvidence ?? current.categoryEvidence,
+              catalogSamples: current.catalogSamples ?? prior?.catalogSamples,
+            }
             : prior;
           return entry?.fingerprint === fingerprint ? [[source.key, entry] as const] : [];
         });
@@ -920,6 +974,7 @@ export const useAppStore = create<AppState>()(
 
       updateSettings: (patch) => {
         if ('audioNormalization' in patch) patch = { ...patch, audioNormalization: normalizeAudioSettings(patch.audioNormalization) };
+        if ('adultContentFilters' in patch) patch = { ...patch, adultContentFilters: normalizeAdultContentFilters(patch.adultContentFilters) };
         // 用户主动修改推荐数据源 / 封面图加载方式时打上「已选择」标记：此后部署者的
         // DEFAULT_RECOMMEND_SOURCE / DEFAULT_IMAGE_MODE 默认值不再覆盖该用户的选择
         const touched = 'recommendSource' in patch;
@@ -965,6 +1020,7 @@ export const useAppStore = create<AppState>()(
         const vodSourceTags = settings?.vodSourceTags ?? current.vodSourceTags;
         return { ...current, ...settings, vodSourceTags,
           vodSourceBindings: normalizeVodSourceBindings(settings?.vodSourceBindings, vodSourceTags.names),
+          adultContentFilters: restoreAdultContentFilters(settings?.adultContentFilters),
           audioNormalization: normalizeAudioSettings(settings?.audioNormalization) };
       },
       migrate: (persisted, version) => {
@@ -1045,6 +1101,7 @@ export const useAppStore = create<AppState>()(
         envSubsSeen: s.envSubsSeen,
         yellowFilter: s.yellowFilter,
         adultPageEnabled: s.adultPageEnabled,
+        adultContentFilters: { ...s.adultContentFilters, presetApplied: true },
         adFilter: s.adFilter,
         audioNormalization: s.audioNormalization,
         doubanEnabled: s.doubanEnabled,
@@ -1101,7 +1158,8 @@ export function resolveSource(
   fallback?: { url?: string; detail?: string; name?: string }
 ): SourceConfig | undefined {
   const installed = store.customAPIs.find(source => source.key === key) ?? store.envSources.find(source => source.key === key);
-  const found = installed ?? (fallback?.url ? { key, name: fallback.name || '自定义源', url: fallback.url, detail: fallback.detail } : undefined);
+  const found = installed && (!fallback?.url || sourceIdentity(installed.url) === sourceIdentity(fallback.url)) ? installed
+    : fallback?.url ? { key, name: fallback.name || '自定义源', url: fallback.url, detail: fallback.detail } : undefined;
   if (!found) return undefined;
   const source = withSourcePreference(found, store.sourcePreferences);
   return store.vodSourceBindings && store.vodSourceTags

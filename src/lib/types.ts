@@ -21,6 +21,8 @@ export interface SourceConfig {
   adultCatalog?: VodAdultCatalog;
   adultOnly?: boolean;
   hasAdultCatalog?: boolean;
+  /** Whether this source has categories enabled for unscoped searches. */
+  hasGeneralCatalog?: boolean;
   /** HGhub 插件源（hg.json）：只经 /api/hg 专用解码链路取源。 */
   hg?: HgSourceMeta;
 }
@@ -44,6 +46,22 @@ export interface SearchResultItem {
   /** 自定义源的 API 地址，详情请求需要 */
   sourceUrl?: string;
   isAdult?: boolean;
+  hgMetadata?: HgVideoMetadata;
+}
+
+export interface HgTagGroup { name: string; tags: string[] }
+
+export interface HgVideoMetadata {
+  tags: string[];
+  author?: string;
+  score?: number;
+  createdDate?: string;
+  lastEpisodeDate?: string;
+  durationSeconds?: number;
+  availableEpisodes?: number;
+  original?: boolean;
+  hot?: boolean;
+  counts?: { popularity?: number; plays?: number; likes?: number; collections?: number; comments?: number };
 }
 
 export interface VideoInfo {
@@ -62,6 +80,7 @@ export interface VideoInfo {
   sourceKey: string;
   sourceName: string;
   sourceUrl?: string;
+  hgMetadata?: HgVideoMetadata;
 }
 
 export interface VideoDetail {
@@ -69,6 +88,7 @@ export interface VideoDetail {
   episodes: string[];
   /** 与 episodes 对齐的原始集名，跨源切集不能只按数组下标猜测。 */
   episodeLabels?: string[];
+  episodeDurations?: (number | null)[];
   videoInfo: VideoInfo;
 }
 
@@ -82,7 +102,7 @@ export interface PlaybackProbe {
   error?: string;
 }
 
-export type SourceCheckTarget = Pick<SourceConfig, 'url' | 'detail' | 'name' | 'scope'>;
+export type SourceCheckTarget = Pick<SourceConfig, 'url' | 'detail' | 'name' | 'scope' | 'hg'>;
 export type SourceCheckStatus = 'playable' | 'no-sample' | 'media-unavailable' | 'unreachable' | 'restricted' | 'invalid' | 'inconclusive';
 
 export interface VodSourceCategory {
@@ -112,6 +132,7 @@ export interface SourceCheckResult {
   height?: number;
   error?: string;
   categories?: VodSourceCategory[];
+  categoryEvidence?: 'catalog' | 'sample';
   /** hg.json 解析出的插件描述（仅 hg 源返回）。 */
   hg?: HgSourceMeta;
 }
@@ -142,6 +163,7 @@ export interface SourceSearchOutcome {
   timedOut?: boolean;
   /** 该源搜索总耗时（ms），用于健康徽章 */
   ms?: number;
+  hasMore?: boolean;
 }
 
 // —— 画质（按「源 + 影片」记录） ——
@@ -183,6 +205,7 @@ export interface QualityProbeResult {
 export interface SearchResponse {
   list: SearchResultItem[];
   failures: { sourceKey: string; error: string; timedOut?: boolean }[];
+  hasMore?: boolean;
 }
 
 /** /api/search?stream=1 的 NDJSON 事件：逐源推送 + 最终聚合 */

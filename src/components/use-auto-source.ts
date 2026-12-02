@@ -51,7 +51,7 @@ export function useAutoSource(options: Options) {
         const sources = selectedVodSources(state).filter(source => sourceSupportsKind(source, current.kind));
         const enabledKeys = new Set(sources.map(source => source.key));
         pool = matchingCandidates(pool, current.title, current.year).filter(item => enabledKeys.has(item.sourceKey));
-        if (!pool.some(item => !attempted.current.has(item.sourceKey))) {
+        if (current.kind !== 'adult' && !pool.some(item => !attempted.current.has(item.sourceKey))) {
           const results = await api.search(current.title, sources, state.yellowFilter, { signal: abort.signal, kind: current.kind, includeBackups: true });
           pool = matchingCandidates(results.list, current.title, current.year);
         }

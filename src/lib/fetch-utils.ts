@@ -148,6 +148,12 @@ export function getCache<T>(key: string): T | undefined {
   return entry.value as T;
 }
 
+export function takeCache<T>(key: string): T | undefined {
+  const value = getCache<T>(key);
+  cache.delete(key);
+  return value;
+}
+
 export function setCache(key: string, value: unknown, ttlMs: number): void {
   if (cache.size > 500) {
     // 简单防膨胀：超限时清掉最早过期的条目

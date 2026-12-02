@@ -22,7 +22,7 @@ export function actorSourceConfigs(value: unknown): SourceConfig[] {
     if (typeof source.key !== 'string' || !source.key || source.key.length > 100 || typeof source.name !== 'string' || source.name.length > 200 || typeof source.url !== 'string' || source.url.length > 2048) throw new Error('点播源参数无效');
     return { key: source.key, name: source.name, url: source.url, preferred: source.preferred === true, isAdult: source.isAdult === true,
       scope: source.scope === 'anime' ? 'anime' as const : undefined,
-      adultCatalog: source.adultCatalog, adultOnly: source.adultOnly === true,
+      adultCatalog: source.adultCatalog, adultOnly: source.adultOnly === true, hasGeneralCatalog: source.hasGeneralCatalog === false ? false : undefined,
       vodKinds: Array.isArray(source.vodKinds) ? source.vodKinds.filter(kind => kind === 'movie' || kind === 'tv' || kind === 'anime') : undefined };
   });
 }

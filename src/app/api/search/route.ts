@@ -1,15 +1,16 @@
 import { searchAnimeSource } from '@/lib/anime-provider';
 import { setTimeout as delay } from 'node:timers/promises';
-import { animeAdapter, MAX_SEARCH_SOURCES, sourcesForKind } from '@/lib/source-policy';
+import { animeAdapter, sourcesForKind } from '@/lib/source-policy';
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsApiUrl, cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
+import { withHostLimit } from '@/lib/host-gate';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { isHgSource } from '@/lib/hg-source';
 import { hgHome, hgSearch } from '@/lib/hg-edge';
 import { hgItemsToSearchResults } from '@/lib/hg-mapping';
-import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
+import type { SearchResponse, SearchResultItem, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
@@ -19,6 +20,7 @@ interface SearchBody {
   kind?: string;
   includeBackups?: boolean;
   browsePage?: number;
+  hgTag?: string;
 }
 
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
@@ -65,7 +67,7 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string, requestSignal: AbortSignal, browsePage?: number): Promise<SourceSearchOutcome> {
+async function searchSource(source: SourceConfig, wd: string, requestSignal: AbortSignal, browsePage?: number, hgTag?: string): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
@@ -135,23 +137,39 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
     if (isHgSource(source)) {
       const verdict = await checkUpstreamAllowed(source.hg.origin);
       if (!verdict.ok) throw new Error(verdict.reason);
-      const list = browsePage ? await hgHome(source.hg.origin, { page: browsePage, size: 30, signal })
+      const list = browsePage ? await hgHome(source.hg.origin, { page: browsePage, tag: hgTag, size: 30, signal })
         : await hgSearch(source.hg.origin, wd, { size: 30, signal });
-      return { sourceKey: source.key, ok: true, list: hgItemsToSearchResults(list.items, source) };
+      const hasMore = browsePage ? (list.pagination?.pages === undefined ? list.items.length === 30 : browsePage < list.pagination.pages) : undefined;
+      return { sourceKey: source.key, ok: true, list: hgItemsToSearchResults(list.items, source), hasMore };
     }
     if (animeAdapter(source)) {
       const list = browsePage ? [] : await searchAnimeSource(source, wd, signal);
-      return { sourceKey: source.key, ok: true, list: source.isAdult || source.adultOnly ? list.map(item => ({ ...item, isAdult: true })) : list };
+      return { sourceKey: source.key, ok: true, list: source.isAdult || source.adultOnly ? list.map(item => ({ ...item, isAdult: true })) : list,
+        hasMore: browsePage ? false : undefined };
     }
     if (browsePage) {
-      const ids = Array.isArray(source.adultCatalog?.ids) ? source.adultCatalog.ids.filter(id => typeof id === 'string' && /^\d{1,16}$/.test(id)).slice(0, 4) : [];
-      if (source.isAdult || source.adultOnly || !ids.length) {
-        return { sourceKey: source.key, ok: true, list: parseSearchList(await fetchPage(browsePage), source) };
-      }
-      const pages = await Promise.allSettled(ids.map(async id => parseSearchList(await fetchPage(browsePage, 8000, id), source)));
-      const list = pages.flatMap(page => page.status === 'fulfilled' ? page.value : []);
-      if (!pages.some(page => page.status === 'fulfilled')) throw new Error('成人类目暂时无法读取');
-      return { sourceKey: source.key, ok: true, list };
+      const ids = Array.isArray(source.adultCatalog?.ids) ? [...new Set(source.adultCatalog.ids.filter(id => typeof id === 'string' && /^\d{1,16}$/.test(id)))] : [];
+      const categories = source.isAdult || source.adultOnly || !ids.length ? [undefined] : ids;
+      const sourceCacheKey = searchCacheKey('', [source], false, 'adult');
+      const outcomes = await Promise.allSettled(categories.map(async id => {
+        const cacheKey = `adult-category:${sourceCacheKey}|${id ?? ''}|${browsePage}`;
+        const cached = getCache<{ list: SearchResultItem[]; hasMore: boolean }>(cacheKey);
+        if (cached) return cached;
+        return withHostLimit(base, async () => {
+          signal.throwIfAborted();
+          const payload = await fetchPage(browsePage, 8000, id);
+          const list = parseSearchList(payload, source);
+          const pageCount = parseInt(String(payload?.pagecount ?? ''), 10);
+          const page = { list, hasMore: Number.isFinite(pageCount) ? browsePage < pageCount : list.length > 0 };
+          if (!signal.aborted) setCache(cacheKey, page, SEARCH_CACHE_TTL);
+          return page;
+        });
+      }));
+      const pages = outcomes.flatMap(page => page.status === 'fulfilled' ? [page.value] : []);
+      if (!pages.length) throw new Error('成人类目暂时无法读取');
+      const incomplete = pages.length < categories.length;
+      return { sourceKey: source.key, ok: true, list: pages.flatMap(page => page.list), hasMore: incomplete || pages.some(page => page.hasMore),
+        error: incomplete ? '部分成人类目暂未响应' : undefined, timedOut: outcomes.some(page => page.status === 'rejected' && isTimeoutError(page.reason)) };
     }
     const { first, list } = await firstPage();
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
@@ -225,24 +243,29 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, adult: b
   });
 
   const failures = outcomes
-    .filter((o) => !o.ok)
+    .filter(o => !o.ok || o.error)
     .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
 
-  return { list, failures };
+  const paginated = outcomes.some(outcome => outcome.hasMore !== undefined);
+  return { list, failures, ...(paginated ? { hasMore: outcomes.some(outcome => outcome.hasMore === true) } : {}) };
 }
 
 /** 先查用户启用的优先源；手动换源和更新检查可明确要求检查全部。 */
-async function collectOutcomes(sources: SourceConfig[], wd: string, adult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void, browsePage?: number): Promise<SourceSearchOutcome[]> {
+async function collectOutcomes(sources: SourceConfig[], wd: string, adult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void, browsePage?: number, hgTag?: string): Promise<SourceSearchOutcome[]> {
   const preferred = !includeBackups ? sources.filter(source => source.preferred === true) : [];
   const first = preferred.length ? preferred : sources, outcomes: SourceSearchOutcome[] = [];
   const run = async (batch: SourceConfig[]) => {
-    if (requestSignal.aborted) return;
-    await Promise.all(batch.map(async source => {
-      const outcome = await searchSource(source, wd, requestSignal, browsePage);
-      if (requestSignal.aborted) return;
-      outcomes.push(outcome);
-      onSource?.(outcome);
-    }));
+    let cursor = 0;
+    const worker = async () => {
+      while (!requestSignal.aborted && cursor < batch.length) {
+        const source = batch[cursor++];
+        const outcome = await searchSource(source, wd, requestSignal, browsePage, hgTag);
+        if (requestSignal.aborted) return;
+        outcomes.push(outcome);
+        onSource?.(outcome);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, batch.length) }, worker));
   };
   await run(first);
   if (!requestSignal.aborted && preferred.length && !aggregateOutcomes(outcomes, wd, adult).list.length) await run(sources.filter(source => source.preferred !== true));
@@ -268,8 +291,12 @@ export async function POST(req: Request) {
   }
 
   const adult = body.kind === 'adult';
-  const browsePage = adult && typeof body.browsePage === 'number' && Number.isInteger(body.browsePage)
-    && body.browsePage > 0 && body.browsePage <= 20 ? body.browsePage : undefined;
+  const hgTag = adult && typeof body.hgTag === 'string' ? body.hgTag.trim() : '';
+  if (hgTag && (hgTag.length > 80 || /[/\\\p{Cc}]/u.test(hgTag) || /^\.{1,2}$/.test(hgTag))) {
+    return NextResponse.json({ error: '片目标签无效' }, { status: 400 });
+  }
+  const browsePage = adult && typeof body.browsePage === 'number' && Number.isSafeInteger(body.browsePage)
+    && body.browsePage > 0 ? body.browsePage : undefined;
   const wd = typeof body.wd === 'string' ? body.wd.trim() : '';
   if ((!wd && !browsePage) || wd.length > 100) {
     return NextResponse.json({ error: '搜索关键词无效' }, { status: 400 });
@@ -279,10 +306,10 @@ export async function POST(req: Request) {
   }
   const kind = ['movie', 'tv', 'anime', 'adult'].includes(body.kind || '') ? body.kind : undefined;
   const sources = sourcesForKind(body.sources.filter(s => s && typeof s.url === 'string' && typeof s.key === 'string'), kind)
-    .slice(0, browsePage ? 12 : MAX_SEARCH_SOURCES);
+    .filter(source => !hgTag || !browsePage || isHgSource(source));
 
   const includeBackups = !!browsePage || body.includeBackups === true;
-  const cacheKey = searchCacheKey(wd, sources, !adult, kind) + (browsePage ? `:page-${browsePage}` : '') + (includeBackups ? ':all' : ':preferred');
+  const cacheKey = searchCacheKey(wd, sources, !adult, kind) + (browsePage ? `:page-${browsePage}:${JSON.stringify(hgTag)}` : '') + (includeBackups ? ':all' : ':preferred');
   const cached = getCache<SearchResponse>(cacheKey);
   if (cached) {
     // 流式模式下缓存命中也要走 done 事件，客户端解析逻辑保持单一
@@ -297,7 +324,10 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await collectOutcomes(sources, wd, adult, req.signal, includeBackups, undefined, browsePage);
+    const outcomes = await collectOutcomes(sources, wd, adult, req.signal, includeBackups, undefined, browsePage, hgTag);
+    if (browsePage && outcomes.length && outcomes.every(outcome => !outcome.ok)) {
+      return NextResponse.json({ error: '片库暂时无法加载，请重试' }, { status: 502 });
+    }
     const payload = aggregateOutcomes(outcomes, wd, adult);
     if (!req.signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
@@ -322,7 +352,7 @@ export async function POST(req: Request) {
       const outcomes = await collectOutcomes(sources, wd, adult, signal, includeBackups, outcome => {
         const { list } = aggregateOutcomes([outcome], wd, adult);
         send({ type: 'source', ...outcome, list });
-      }, browsePage);
+      }, browsePage, hgTag);
 
       const payload = aggregateOutcomes(outcomes, wd, adult);
       if (!signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);

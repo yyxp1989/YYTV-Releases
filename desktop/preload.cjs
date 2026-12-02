@@ -25,14 +25,6 @@ if (location.origin === 'https://libretv.localhost') {
       ipcRenderer.on('libretv:hongguo-event', handler);
       return () => ipcRenderer.removeListener('libretv:hongguo-event', handler);
     },
-    hghubHidden: () => ipcRenderer.invoke('libretv:hghub-hidden'),
-    hghubSetHidden: (hidden, password) => ipcRenderer.invoke('libretv:hghub-set-hidden', hidden, password),
-    hghubOpen: userEntry => ipcRenderer.invoke('libretv:hghub-open', userEntry),
-    onHghubVisibility: (callback) => {
-      const handler = (_event, hidden) => callback(hidden);
-      ipcRenderer.on('libretv:hghub-visibility', handler);
-      return () => ipcRenderer.removeListener('libretv:hghub-visibility', handler);
-    },
     httpCacheStatus: () => ipcRenderer.invoke('libretv:http-cache-status'),
     httpCacheClear: days => ipcRenderer.invoke('libretv:http-cache-clear', days),
     profileCleanupStatus: () => ipcRenderer.invoke('libretv:profile-cleanup-status'),

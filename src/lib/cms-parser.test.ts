@@ -14,6 +14,14 @@ import {
 
 const source = { key: 'test', name: '测试源', url: 'https://api.example.com/provide/vod' };
 
+it('部分上游分类表仍保留本地成人分类 ID', () => {
+  const saved = { ...source, adultCatalog: { ids: ['31'], names: ['样例'] } };
+  const payload = { class: [{ type_id: 11, type_name: '国产剧' }], list: [{ vod_id: 1, type_id: 31, type_name: '其他' }] };
+  expect(filterAdultResults(parseSearchList(payload, saved), true)).toEqual([]);
+  expect(parseSearchList(payload, saved)[0].isAdult).toBe(true);
+  expect(parseDetail(payload, saved).videoInfo.isAdult).toBe(true);
+});
+
 describe('parseSearchList', () => {
   it('解析标准搜索响应并补齐源信息', () => {
     const data = {

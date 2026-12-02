@@ -27,6 +27,7 @@ export function AggregatedCard({
   sources,
   showQuality = true,
   showAdultBadge = true,
+  ranking,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem, candidates?: SearchResultItem[], manual?: boolean) => void;
@@ -34,6 +35,7 @@ export function AggregatedCard({
   sources?: SourceConfig[];
   showQuality?: boolean;
   showAdultBadge?: boolean;
+  ranking?: { position: number; metricLabel?: string; metricValue?: number };
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -43,6 +45,7 @@ export function AggregatedCard({
 
   const multi = group.items.length > 1;
   const adult = useMemo(() => group.items.some((i) => i.isAdult), [group.items]);
+  const hg = group.items.find(item => item.hgMetadata)?.hgMetadata;
 
   const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
 
@@ -93,6 +96,7 @@ export function AggregatedCard({
   return (
     <div
       ref={inViewRef}
+      data-rank={ranking?.position}
       className={cn('card', !multi && 'hover:scale-[1.02] hover:shadow-md', multi && expanded && 'ring-1 ring-accent/40')}
     >
       {/* 不用 h-full：展开面板需要撑高卡片，等高裁切会让面板不可见 */}
@@ -100,7 +104,7 @@ export function AggregatedCard({
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
         role="button"
         tabIndex={0}
-        aria-label={`${group.name}，自动优选播放`}
+        aria-label={`${ranking ? `第 ${ranking.position} 名，` : ''}${group.name}，自动优选播放`}
         onClick={activate}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -141,12 +145,14 @@ export function AggregatedCard({
 
         <div className="p-2.5 flex flex-col flex-grow min-w-0">
           <div className="flex-grow">
+            {ranking && <p className="mb-1 text-sm font-medium tabular-nums text-muted">第 {ranking.position} 名</p>}
             <h3 className="font-semibold text-base text-content mb-1.5 line-clamp-2" title={group.name}>
               {group.name}
             </h3>
             <div className="flex flex-wrap gap-1 mb-1.5">
               {group.typeName && <span className="tag bg-accent/15 text-accent">{group.typeName}</span>}
               {group.year && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{group.year}</span>}
+              {hg?.score !== undefined && <span className="tag text-muted" title="片源评分">{hg.score.toFixed(1)}</span>}
               {showAdultBadge && adult && <span className="tag bg-pink-500/15 text-pink-600 dark:text-pink-400">(18+)</span>}
               {/* 单源卡片没有展开列表，画质只能在这里露出；失败态可点重试 */}
               {showQuality && singleKey && (
@@ -157,12 +163,16 @@ export function AggregatedCard({
                 />
               )}
             </div>
+            {!!hg?.tags.length && <p className="truncate text-sm text-muted mb-1" title={hg.tags.join(' · ')}>{hg.tags.slice(0, 3).join(' · ')}</p>}
             <p className="text-sm text-muted line-clamp-2 mb-2">{group.remarks || '暂无介绍'}</p>
           </div>
           <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
-            <span className="tag bg-chip text-muted truncate max-w-[80%]">
+            <span className="tag bg-chip text-muted truncate min-w-0 max-w-[80%]">
               {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
             </span>
+            {ranking?.metricValue !== undefined && ranking.metricLabel && <span className="text-xs text-muted tabular-nums text-right" title={ranking.metricLabel}>
+              {ranking.metricLabel} {ranking.metricValue.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
+            </span>}
             {multi && (
               <span className="flex items-center gap-1 shrink-0">
                 {/* 收起态先给结论：最高画质比「N 个来源」更影响要不要点开 */}

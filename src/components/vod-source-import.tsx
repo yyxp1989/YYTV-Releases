@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from
 import { ApiError, api } from '@/lib/client-api';
 import { planSourceImport, SOURCE_IMPORT_MAX_BYTES } from '@/lib/source-import';
 import { normalizeSubscriptionUrl, normalizeUrl } from '@/lib/source-list';
-import { animeAdapter, sourceIdentity } from '@/lib/source-policy';
+import { animeAdapter, newImportedSourceKey, sourceCheckFingerprint, sourceIdentity } from '@/lib/source-policy';
 import { applySourceSubscription } from '@/lib/subscription-sync';
 import { keyBelongsToSubscription, subKeyPrefix, useAppStore } from '@/lib/store';
 import { describeParseStats } from '@/lib/tvbox-parser';
@@ -52,8 +52,8 @@ export function VodCheckProgress({ progress, cancel }: Pick<ReturnType<typeof us
 type Candidate = SourceListPayload['sources'][number] & { key: string };
 type Review = {
   title: string; payload: SourceListPayload; url?: string; updating?: boolean; local?: boolean;
-  candidates: Candidate[]; retained: number; removed: number; duplicates: number;
-  installed: Set<string>; excluded: Set<string>;
+  candidates: Candidate[]; changed: Candidate[]; retained: number; removed: number; duplicates: number;
+  installed: Map<string, SourceConfig>; excluded: Set<string>;
 };
 type LinkMode = 'auto' | 'api' | 'subscription';
 
@@ -61,7 +61,7 @@ function planReview(title: string, payload: SourceListPayload, url?: string, upd
   const state = useAppStore.getState();
   const prefix = url ? subKeyPrefix(url) : '';
   const owned = state.customAPIs.filter(row => prefix && keyBelongsToSubscription(row.key, prefix));
-  const installed = new Set(owned.map(row => sourceIdentity(row.url)));
+  const installed = new Map(owned.map(row => [sourceIdentity(row.url), row]));
   const known = new Set([...state.customAPIs, ...state.envSources].map(row => sourceIdentity(row.url)));
   const returned = new Set(payload.sources.map(row => sourceIdentity(row.url)));
   const candidates = payload.sources.flatMap(row => {
@@ -71,13 +71,18 @@ function planReview(title: string, payload: SourceListPayload, url?: string, upd
     return [{ ...row, key }];
   });
   const excluded = new Set(state.subscriptions.find(sub => sub.url === url)?.excludedVodUrls);
-  const retained = payload.sources.filter(row => installed.has(sourceIdentity(row.url))).length;
-  return { title, payload, url, updating, local, candidates, retained, removed: owned.filter(row => !returned.has(sourceIdentity(row.url))).length,
-    duplicates: payload.sources.length - candidates.length - retained + (payload.duplicates ?? 0), installed, excluded };
+  const retained = payload.sources.filter(row => installed.has(sourceIdentity(row.url)));
+  const changed = retained.flatMap(row => {
+    const key = sourceIdentity(row.url);
+    return sourceCheckFingerprint(installed.get(key)!) !== sourceCheckFingerprint(row) ? [{ ...row, key }] : [];
+  });
+  const removed = payload.stats?.truncated ? 0 : owned.filter(row => !returned.has(sourceIdentity(row.url))).length;
+  return { title, payload, url, updating, local, candidates, changed, retained: retained.length - changed.length, removed,
+    duplicates: payload.sources.length - candidates.length - retained.length + (payload.duplicates ?? 0), installed, excluded };
 }
 
 function reviewLocalList(name: string, payload: SourceListPayload) {
-  return planReview(name, { ...payload, name }, `local:${crypto.randomUUID()}`, false, true);
+  return planReview(name, { ...payload, name }, `local:${newImportedSourceKey('group')}`, false, true);
 }
 
 export function useVodSourceImport() {
@@ -115,7 +120,7 @@ export function useVodSourceImport() {
       const next = await read(controller.signal);
       if (controller.signal.aborted) return;
       setReview(next);
-      void check(next.candidates);
+      void check([...next.candidates, ...next.changed]);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error && failure.message !== 'fetch failed'
         ? failure.message : '无法读取源配置，请检查地址或网络后重试');
@@ -185,14 +190,29 @@ export function useVodSourceImport() {
     if (updating && url) {
       const prefix = subKeyPrefix(url);
       const ownedNow = before.customAPIs.filter(row => keyBelongsToSubscription(row.key, prefix));
-      if (ownedNow.length !== installed.size || ownedNow.some(row => !installed.has(sourceIdentity(row.url)))) {
+      if (ownedNow.length !== installed.size || ownedNow.some(row => {
+        const old = installed.get(sourceIdentity(row.url));
+        return !old || old.key !== row.key || sourceCheckFingerprint(old) !== sourceCheckFingerprint(row);
+      })) {
         setError('订阅内容已在其他窗口变更，请重新检查更新'); return;
       }
     }
+    const changed = new Set(review.changed.map(row => row.key));
+    const accepted = new Set<string>();
+    const retained = payload.sources.flatMap<SourceListPayload['sources'][number]>(row => {
+      const key = sourceIdentity(row.url);
+      const existing = installed.get(key);
+      if (!existing) return [];
+      if (!changed.has(key)) return [row];
+      if (results[key]?.status !== 'playable') return [existing];
+      accepted.add(key);
+      return [{ ...row, hg: results[key].hg ?? row.hg }];
+    });
     const next = {
       ...payload,
-      sources: [...payload.sources.filter(row => installed.has(sourceIdentity(row.url))),
-        ...selected.map(({ key, ...row }) => ({ ...row, enabled: row.enabled !== false && results[key]?.status === 'playable' }))],
+      sources: [...retained, ...selected.map(({ key, ...row }) => ({
+        ...row, hg: results[key]?.hg ?? row.hg, enabled: row.enabled !== false && results[key]?.status === 'playable',
+      }))],
       liveSources: includeLive ? payload.liveSources : before.liveSubscriptions
         .filter(row => updating && url && row.fromSubscriptions.includes(url))
         .map(({ url, name, epg }) => ({ url, name: name || url, epg })),
@@ -208,14 +228,15 @@ export function useVodSourceImport() {
     const existingKeys = new Set(before.customAPIs.map(row => row.key));
     const state = useAppStore.getState();
     const added = state.customAPIs.filter(row => !existingKeys.has(row.key) && inserted.has(sourceIdentity(row.url)));
-    const completed = Object.fromEntries(added.flatMap(row => {
+    const refreshed = state.customAPIs.filter(row => accepted.has(sourceIdentity(row.url)));
+    const completed = Object.fromEntries([...added, ...refreshed].flatMap(row => {
       const result = results[sourceIdentity(row.url)];
       return result ? [[row.key, result]] : [];
     }));
     state.recordSourceChecks(completed);
     toast(updating ? `已更新订阅 · ${vodCount} 个点播源` : `已导入 ${vodCount} 个点播源${liveCount ? `、${liveCount} 个直播源` : ''}`, 'success');
     reset();
-    return added;
+    return [...added, ...refreshed];
   };
 
   return { updating, reset, loading, error, review, results, progress, checking, cancel, check, readFile, readSubscription, readInput, commit };
@@ -367,12 +388,27 @@ function VodImportReview({ review, state, onConfirm }: {
       <p className="break-words text-sm font-medium text-content">{review.title}</p>
       <p className="mt-1 text-xs leading-relaxed text-muted">
         {review.candidates.length} 个新源{review.retained > 0 && ` · 保留 ${review.retained} 个`}
+        {review.changed.length > 0 && ` · ${review.changed.length} 个源配置有变更`}
         {review.removed > 0 && ` · 远端移除 ${review.removed} 个`}
         {review.duplicates > 0 && ` · 跳过 ${review.duplicates} 个重复源`}
       </p>
       {stats && <p className="mt-1 text-xs text-muted">{stats}</p>}
     </div>
     <VodCheckProgress {...state} />
+    {!!review.changed.length && <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-muted">配置变更通过测活后生效。</p>
+        {!state.progress && !review.candidates.length && <button type="button" className="btn-ghost btn-sm"
+          onClick={() => void state.check(review.changed)}>重新测活</button>}
+      </div>
+      <ul className="max-h-36 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+        {review.changed.map(row => <li key={row.key} className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-muted">
+          <span className="truncate text-content" title={row.url}>{row.name}</span>
+          <span className="shrink-0"><VodCheckStatus result={state.results[row.key]} checking={state.checking.has(row.key)} />
+            {state.results[row.key] && state.results[row.key].status !== 'playable' && !state.checking.has(row.key) && ' · 保留原配置'}</span>
+        </li>)}
+      </ul>
+    </div>}
     {!review.candidates.length && !review.updating && !review.payload.liveSources.length &&
       <p className="text-sm text-muted">没有可导入的新源，列表中的源已存在。</p>}
     {review.candidates.length > 6 && <SearchInput value={query} onChange={setQuery} placeholder="搜索候选源或分组" />}
@@ -387,7 +423,7 @@ function VodImportReview({ review, state, onConfirm }: {
               setPicks(Object.fromEntries(review.candidates.map(row => [row.key, passedKeys.has(row.key) && !review.excluded.has(row.key)])));
             }}>选中通过</button>
           </>}
-          <button type="button" className="btn-ghost btn-sm" onClick={() => { setOnlyPassed(false); void state.check(review.candidates); }}>重新测活</button>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => { setOnlyPassed(false); void state.check([...review.candidates, ...review.changed]); }}>重新测活</button>
         </div>}
       </div>
       <ul className="max-h-[17rem] overflow-y-auto rounded-lg border border-line divide-y divide-line">

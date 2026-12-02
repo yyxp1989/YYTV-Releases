@@ -5,8 +5,6 @@ import { fileURLToPath } from 'node:url';
 import sourcePolicy from './source-files.cjs';
 import releaseAssets from './release-assets.cjs';
 import updater from '../updater.cjs';
-import hghubAgent from '../hghub/agent.cjs';
-import hghubBuild from '../hghub/build.cjs';
 import hongguoAdapter from '../hongguo/adapter.cjs';
 import lvguoBuild from '../hongguo/build-lvguo.cjs';
 
@@ -45,19 +43,6 @@ if (fromApp) {
 }
 if (prepared) sourcePolicy.assertNoDefaultSources(root);
 else execFileSync(process.execPath, ['desktop/scripts/build.mjs'], { stdio: 'inherit' });
-const hghubDirectory = '.desktop/hghub';
-const hghubMetadata = await fs.readFile(path.join(hghubDirectory, 'module.json'), 'utf8').then(JSON.parse).catch(() => null);
-if (hghubMetadata?.dockPolicy !== hghubAgent.DOCK_POLICY || hghubMetadata.revision !== hghubBuild.PIN) {
-  const staged = await fs.mkdtemp('.desktop/hghub-package-');
-  try {
-    const candidate = path.join(staged, 'module');
-    execFileSync(process.execPath, ['desktop/hghub/build.cjs', candidate], { stdio: 'inherit' });
-    await fs.rm(hghubDirectory, { recursive: true, force: true });
-    await fs.rename(candidate, hghubDirectory);
-  } finally {
-    await fs.rm(staged, { recursive: true, force: true });
-  }
-}
 execFileSync(process.execPath, ['desktop/scripts/build-update-helper.mjs'], { stdio: 'inherit' });
 await lvguoBuild.buildLvguo();
 const { upstream: hongguoUpstream } = await import('../hongguo/build.cjs').then(module => module.default);

@@ -6,13 +6,14 @@ const { promisify } = require('node:util');
 const { atomicJSON } = require('./updater.cjs');
 
 const run = promisify(execFile);
-const GROUPS = ['runtime', 'browser', 'duplicates', 'legacyBackups'];
+const GROUPS = ['runtime', 'browser', 'duplicates', 'legacyBackups', 'legacyHghub'];
+const EMBEDDED_HGHUB_ID = 'com.hghubx.yytv-embedded';
 const BUILD_ID = /^[\w-]{1,128}$/;
 const BROWSER_CACHES = ['Code Cache', 'GPUCache', 'GPUPersistentCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GraphiteDawnCache'];
 const DIAGNOSTIC_COPY = /^(?:LOG \d+(?:\.old)?|LOG\.old \d+)$/;
 
 function stat(file) {
-  try { return fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  try { return fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; }
 }
 
 function directory(file) {
@@ -77,6 +78,14 @@ function targets(root, group, currentBuild, appPath) {
   return files;
 }
 
+function retiredHghubTargets(root, appPath, { appData, library }) {
+  const candidates = [path.join(root, 'HGhubHost'), path.join(root, 'HGhubModules')];
+  if (appData) candidates.push(path.join(appData, 'YYTV HGhub', 'Modules'), path.join(appData, EMBEDDED_HGHUB_ID));
+  if (library) candidates.push(path.join(library, 'Caches', EMBEDDED_HGHUB_ID), path.join(library, 'WebKit', EMBEDDED_HGHUB_ID));
+  return candidates.filter(candidate => [root, appPath].every(active => active !== candidate && !active.startsWith(candidate + path.sep)) &&
+    directory(candidate));
+}
+
 function validGroups(groups) {
   return Array.isArray(groups) && groups.length > 0 && new Set(groups).size === groups.length && groups.every(group => GROUPS.includes(group));
 }
@@ -89,10 +98,17 @@ function args(items) { return ['-skP', ...items]; }
 function fileBytes(file) { return (stat(file)?.blocks || 0) * 512; }
 
 class ProfileCleanup {
-  constructor(userData, appPath, idFile) {
+  constructor(userData, appPath, idFile, locations = {}) {
     this.root = fs.realpathSync(userData);
     this.appPath = fs.realpathSync(appPath);
     this.currentBuild = buildId(idFile);
+    this.locations = locations;
+  }
+
+  targets(group) {
+    return group === 'legacyHghub'
+      ? retiredHghubTargets(this.root, this.appPath, this.locations)
+      : targets(this.root, group, this.currentBuild, this.appPath);
   }
 
   record(create = false) {
@@ -119,7 +135,7 @@ class ProfileCleanup {
 
   async scan() {
     return Promise.all(GROUPS.map(async id => {
-      const items = targets(this.root, id, this.currentBuild, this.appPath);
+      const items = this.targets(id);
       const bytes = id === 'duplicates' ? items.reduce((sum, file) => sum + fileBytes(file), 0)
         : items.length ? usage((await run('/usr/bin/du', args(items))).stdout) : 0;
       return { id, count: items.length, bytes };
@@ -146,7 +162,7 @@ class ProfileCleanup {
       fs.writeFileSync(this.record(true), JSON.stringify(result));
       for (const group of job.groups) {
         let items;
-        try { items = targets(this.root, group, this.currentBuild, this.appPath); }
+        try { items = this.targets(group); }
         catch { result.skipped++; continue; }
         if (!items.length) continue;
         let sizes = new Map();

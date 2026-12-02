@@ -45,7 +45,6 @@ const path = require('node:path');
     await fs.writeFile(entry, [
       "const {app,BrowserWindow}=require('electron');",
       "globalThis.testLocalFetch=require(" + JSON.stringify(path.join(moduleRoot, 'local-fetch.cjs')) + ").localFetch;",
-      "globalThis.testHGHub=require(" + JSON.stringify(path.join(moduleRoot, 'hghub.cjs')) + ").HGHub;",
       "app.whenReady().then(()=>{const win=new BrowserWindow({show:false,webPreferences:{sandbox:true}});win.loadURL('about:blank')});",
     ].join('\n'));
     electron = await _electron.launch({
@@ -57,34 +56,24 @@ const path = require('node:path');
     await electron.firstWindow();
     const result = await electron.evaluate(async (_electronModule, origin) => {
       const localFetch = globalThis.testLocalFetch;
-      const HGHub = globalThis.testHGHub;
-      const fetchers = [
-        target => localFetch(origin + target),
-        target => new HGHub({}).forward({ port: new URL(origin).port, key: 'regression-fixture' }, target, { method: 'GET' }),
-      ];
-      let delayed = 0;
-      let cancelled = 0;
-      let truncated = 0;
-      for (const fetcher of fetchers) {
-        for (let i = 0; i < 10; i++) {
-          const response = await fetcher('/complete');
-          await new Promise(resolve => setTimeout(resolve, 40));
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          if (bytes.length !== 1024 * 1024 || bytes.some(byte => byte !== 0x61)) throw Error('Incomplete transfer');
-          delayed++;
-        }
-        const abandon = await fetcher('/complete');
-        await abandon.body.cancel();
-        cancelled++;
-        try {
-          const partial = await fetcher('/truncated');
-          await partial.arrayBuffer();
-        } catch { truncated++; }
+      for (let i = 0; i < 10; i++) {
+        const response = await localFetch(origin + '/complete');
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length !== 1024 * 1024 || bytes.some(byte => byte !== 0x61)) throw Error('Incomplete transfer');
       }
+      const abandon = await localFetch(origin + '/complete');
+      await abandon.body.cancel();
+      let truncated = false;
+      try {
+        const partial = await localFetch(origin + '/truncated');
+        await partial.arrayBuffer();
+      } catch { truncated = true; }
       const abort = new AbortController();
       const response = await localFetch(origin + '/complete', { signal: abort.signal });
       abort.abort();
-      try { await response.arrayBuffer(); } catch { cancelled++; }
+      let cancelled = false;
+      try { await response.arrayBuffer(); } catch { cancelled = true; }
       const upload = new ReadableStream({
         start(controller) {
           controller.enqueue(new Uint8Array(128 * 1024));
@@ -93,13 +82,12 @@ const path = require('node:path');
       });
       const posted = await localFetch(origin + '/post', { method: 'POST', body: upload, duplex: 'half' });
       if (await posted.text() !== '131072') throw Error('Streaming upload failed');
-      return { delayed, cancelled, truncated, upload: true };
+      return { cancelled, truncated, upload: true };
     }, 'http://127.0.0.1:' + server.address().port);
-    assert.equal(result.delayed, 20);
-    assert.equal(result.cancelled, 3);
-    assert.equal(result.truncated, 2);
+    assert.equal(result.cancelled, true);
+    assert.equal(result.truncated, true);
     assert.equal(result.upload, true);
-    console.log('PASS native local HTTP: delayed reads after socket close, cancellations, truncated bodies, streamed POST, and HGhub forwarding');
+    console.log('PASS native local HTTP: delayed reads after socket close, cancellations, truncated bodies and streamed POST');
   } finally {
     await electron?.close();
     for (const socket of sockets) socket.destroy();

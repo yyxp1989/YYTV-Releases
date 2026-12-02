@@ -8,7 +8,7 @@ import { readSourceListText } from './source-list-input';
 import { plainSynopsis } from './synopsis';
 import { animeAdapter, isAnimeEpisodeReference } from './source-policy';
 import { resolveCmsDetail } from './vod-detail';
-import { adultVodCatalog, matchesAdultVodCatalog, parseVodSourceCategories } from './vod-source-categories';
+import { adultVodCatalog, matchesAdultVodCatalog, parseVodSourceCategories, readVodSourceCategories } from './vod-source-categories';
 import type { SourceCheckResult, SourceCheckStatus, SourceConfig, VideoDetail, VodCatalogSample, VodSourceCategory } from './types';
 
 class CheckFailure extends Error {
@@ -45,7 +45,7 @@ async function loadSamples(source: SourceConfig, signal: AbortSignal) {
       year: /^\d{4}$/.test(row.year ?? '') ? row.year : undefined,
       adult: isAdultContent(row.typeName) || undefined,
     })));
-    return { count: results.length, categories: undefined, preview, samples: results.slice(0, MAX_TITLES).map(row => ({
+    return { count: results.length, categories: undefined, categoryEvidence: undefined, preview, samples: results.slice(0, MAX_TITLES).map(row => ({
       title: row.name, detail: () => detailAnimeSource(source, row.vodId, signal),
     })) };
   }
@@ -75,14 +75,18 @@ async function loadSamples(source: SourceConfig, signal: AbortSignal) {
     return /^[\w-]{1,128}$/.test(id) && title && !isSupplement(title) ? [{ id, title: title.slice(0, 140), row }] : [];
   });
   const detailRoot = (source.detail || new URL(source.url).origin).replace(/\/+$/, '');
+  let categoryEvidence: SourceCheckResult['categoryEvidence'] = 'sample';
   let categories = parseVodSourceCategories(record.class);
-  if (!categories.length) {
-    try {
-      const listing = await fetchUpstream(cmsApiUrl(source.url, { ac: 'list' }), { headers: cmsRequestHeaders(), timeoutMs: 2500, signal });
-      if (listing.ok) categories = parseVodSourceCategories(JSON.parse(await readSourceListText(listing))?.class);
-      else await listing.body?.cancel().catch(() => {});
-    } catch { signal.throwIfAborted(); }
-  }
+  try {
+    const listing = await fetchUpstream(cmsApiUrl(source.url, { ac: 'list' }), { headers: cmsRequestHeaders(), timeoutMs: 2500, signal });
+    if (listing.ok) {
+      const catalog = readVodSourceCategories(JSON.parse(await readSourceListText(listing))?.class);
+      if (catalog.categories.length) {
+        categories = catalog.categories;
+        if (catalog.complete) categoryEvidence = 'catalog';
+      }
+    } else await listing.body?.cancel().catch(() => {});
+  } catch { signal.throwIfAborted(); }
   if (!categories.length) categories = parseVodSourceCategories(rows.slice(0, 40));
   const adultCatalog = adultVodCatalog(categories);
   const preview = catalogPreview(rows.map(row => {
@@ -92,7 +96,7 @@ async function loadSamples(source: SourceConfig, signal: AbortSignal) {
       year: /^\d{4}$/.test(year) ? year : undefined,
       adult: (isAdultContent(category) || matchesAdultVodCatalog(row, adultCatalog)) || undefined };
   }));
-  return { count: candidates.length, categories: categories.length ? categories : undefined, preview, samples: candidates.slice(0, MAX_TITLES).map(({ id, title, row }) => ({
+  return { count: candidates.length, categories: categories.length ? categories : undefined, categoryEvidence, preview, samples: candidates.slice(0, MAX_TITLES).map(({ id, title, row }) => ({
     title, detail: async () => {
       const parsed = parseDetail({ list: [row] }, source);
       return parsed.episodes.length ? parsed : resolveCmsDetail(source, id, detailRoot, signal);
@@ -108,15 +112,16 @@ function episodeSample(detail: VideoDetail | null) {
 export async function checkVodSource(source: SourceConfig, requestSignal: AbortSignal): Promise<SourceCheckResult> {
   const start = Date.now();
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(14000)]);
-  let categories: VodSourceCategory[] | undefined;
+  let categories: VodSourceCategory[] | undefined, categoryEvidence: SourceCheckResult['categoryEvidence'];
   let catalogSamples: VodCatalogSample[] | undefined;
   const result = (status: SourceCheckStatus, details: Omit<SourceCheckResult, 'status' | 'ms'> = {}): SourceCheckResult =>
-    ({ ...details, categories, catalogSamples, status, ms: Date.now() - start });
+    ({ ...details, categories, categoryEvidence, catalogSamples, status, ms: Date.now() - start });
   let count: number | undefined, sampleTitle: string | undefined;
   try {
     const catalog = await withHostLimit(source.url, () => { signal.throwIfAborted(); return loadSamples(source, signal); });
     count = catalog.count;
     categories = catalog.categories;
+    categoryEvidence = catalog.categoryEvidence;
     catalogSamples = catalog.preview.length ? catalog.preview : undefined;
     if (!catalog.samples.length) return result('no-sample', { count, error: '接口正常，暂未找到可测影片' });
     let error = '样本未提供可用分集地址';

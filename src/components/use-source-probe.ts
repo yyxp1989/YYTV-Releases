@@ -41,15 +41,15 @@ export function useSourceProbe() {
         setChecking(new Set(running));
         let result: SourceCheckResult;
         try {
-          const { name, url, detail, scope } = source;
-          result = await api.testSource({ name, url, detail, scope }, signal);
+          const { name, url, detail, scope, hg } = source;
+          result = await api.testSource({ name, url, detail, scope, hg }, signal);
         } catch {
           result = { status: 'inconclusive', ms: 0, error: '检测请求未完成，可重试' };
         }
         if (signal.aborted) return;
         running.delete(source.key);
         setChecking(new Set(running));
-        record(source, { ...result, checkedAt: Date.now(), fingerprint: sourceCheckFingerprint(source) });
+        record(source, { ...result, checkedAt: Date.now(), fingerprint: sourceCheckFingerprint({ ...source, hg: result.hg ?? source.hg }) });
         summary.done++;
         if (result.status === 'playable') summary.passed++;
         setProgress({ ...summary });

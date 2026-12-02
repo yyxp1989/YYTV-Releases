@@ -1,5 +1,4 @@
-import { isAnimeOnlySource, sourceCheckFingerprint, sourceIdentity, type SourceMediaKind } from './source-policy';
-import { isAdultHgCatalog } from './hg-source';
+import { isAnimeOnlySource, isFixedAdultSource, sourceCheckFingerprint, sourceIdentity, type SourceMediaKind } from './source-policy';
 import { adultVodCatalog } from './vod-source-categories';
 import type { SourceCheckRecord, SourceConfig, VodSourceCategory } from './types';
 
@@ -7,13 +6,17 @@ type BuiltInTag = NonNullable<VodSourceCategory['kind']>;
 export type VodSourceTagId = BuiltInTag | `custom:${string}`;
 export type VodSourceFilter = VodSourceTagId | 'all' | 'unknown';
 export type VodSourceTag = { id: VodSourceTagId; name: string };
+export type VodSourceTagEdits = Partial<Record<VodSourceTagId, boolean>>;
 export interface VodSourceTags {
   names: string[];
   assignments: Record<string, VodSourceTagId>;
   additionalAssignments?: Record<string, VodSourceTagId[]>;
+  excludedAssignments?: Record<string, VodSourceTagId[]>;
+  disabledCategories?: Record<string, VodBindingTag[]>;
 }
 
 export type VodBindingTag = Exclude<VodSourceFilter, 'all'>;
+export type VodCategoryUsageEdits = Partial<Record<VodBindingTag, boolean>>;
 export type VodSourceBindings = Record<Exclude<SourceMediaKind, 'adult'>, VodBindingTag[]>;
 
 export const VOD_BINDING_TYPES = [
@@ -55,10 +58,12 @@ export function matchingSourceCheck(source: SourceConfig, check?: SourceCheckRec
   return check?.fingerprint === sourceCheckFingerprint(source) ? check : undefined;
 }
 
-export function sourceVodTags(source: SourceConfig, check?: SourceCheckRecord, manual: readonly VodSourceTagId[] = []): ReadonlySet<Exclude<VodSourceFilter, 'all'>> {
+export function sourceVodTags(source: SourceConfig, check?: SourceCheckRecord, tags?: VodSourceTags): ReadonlySet<Exclude<VodSourceFilter, 'all'>> {
   const categories = matchingSourceCheck(source, check)?.categories ?? [];
-  const kinds = new Set<Exclude<VodSourceFilter, 'all'>>(manual);
-  if (source.isAdult || isAdultHgCatalog(source.hg)) {
+  const address = tags ? sourceIdentity(source.url) : '';
+  const kinds = new Set<Exclude<VodSourceFilter, 'all'>>(tags ? manualVodTags(tags, address) : []);
+  const fixedAdult = isFixedAdultSource(source);
+  if (fixedAdult) {
     kinds.add('adult');
   } else if (isAnimeOnlySource(source)) {
     if (!categories.length || categories.some(category => category.kind !== 'adult')) kinds.add('anime');
@@ -66,8 +71,15 @@ export function sourceVodTags(source: SourceConfig, check?: SourceCheckRecord, m
   } else {
     for (const category of categories) if (category.kind) kinds.add(category.kind);
   }
+  for (const excluded of tags?.excludedAssignments?.[address] ?? []) {
+    if (excluded !== 'adult' || !fixedAdult) kinds.delete(excluded);
+  }
   if (!kinds.size) kinds.add('unknown');
   return kinds;
+}
+
+export function isVodCategoryEnabled(tags: VodSourceTags, address: string, category: VodBindingTag): boolean {
+  return !tags.disabledCategories?.[address]?.includes(category);
 }
 
 export function normalizeVodSourceBindings(value: unknown, names: string[]): VodSourceBindings {
@@ -81,13 +93,19 @@ export function normalizeVodSourceBindings(value: unknown, names: string[]): Vod
 export function withVodSourceBindings(
   source: SourceConfig, bindings: VodSourceBindings, tags: VodSourceTags, check?: SourceCheckRecord,
 ): SourceConfig {
-  const categories = sourceVodTags(source, check, manualVodTags(tags, sourceIdentity(source.url)));
-  const vodKinds = VOD_BINDING_TYPES.flatMap(({ id }) => bindings[id].some(category => categories.has(category)) ? [id] : []);
-  const evidence = matchingSourceCheck(source, check)?.categories;
+  const categories = sourceVodTags(source, check, tags);
+  const address = sourceIdentity(source.url);
+  const enabledCategories = new Set([...categories].filter(category => isVodCategoryEnabled(tags, address, category)));
+  const vodKinds = VOD_BINDING_TYPES.flatMap(({ id }) => bindings[id].some(category => enabledCategories.has(category)) ? [id] : []);
+  const report = matchingSourceCheck(source, check);
+  const evidence = report?.categories;
   const adultCatalog = adultVodCatalog(evidence);
-  const adultOnly = isAdultHgCatalog(source.hg) || (
-    categories.has('adult') && !categories.has('movie') && !categories.has('tv') && !categories.has('anime') &&
-    (!evidence?.length || evidence.every(category => category.kind === 'adult'))
-  );
-  return { ...source, vodKinds, adultOnly, hasAdultCatalog: categories.has('adult'), adultCatalog: adultCatalog.ids.length || adultCatalog.names.length ? adultCatalog : undefined };
+  const adultOnly = isFixedAdultSource(source) || Boolean(report?.categoryEvidence === 'catalog' &&
+    evidence?.length && evidence.every(category => category.kind === 'adult'));
+  return {
+    ...source, vodKinds, adultOnly,
+    hasAdultCatalog: enabledCategories.has('adult'),
+    hasGeneralCatalog: [...enabledCategories].some(category => category !== 'adult'),
+    adultCatalog: adultCatalog.ids.length || adultCatalog.names.length ? adultCatalog : undefined,
+  };
 }

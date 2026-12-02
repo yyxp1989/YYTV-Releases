@@ -23,10 +23,6 @@ declare global {
       shortDramaDownloadPrefs(input?: HongguoDownloadPrefsAction): Promise<HongguoDownloadPrefs | null>;
       hongguoBridge<K extends keyof HongguoBridge>(action: K, input: HongguoBridge[K][0]): Promise<HongguoBridge[K][1]>;
       onHongguoEvent(callback: (event: HongguoEvent) => void): () => void;
-      hghubHidden(): Promise<boolean>;
-      hghubSetHidden(hidden: boolean, password?: string): Promise<{ hidden: boolean } | { error: string }>;
-      hghubOpen(userEntry?: boolean): Promise<string>;
-      onHghubVisibility(callback: (hidden: boolean) => void): () => void;
       httpCacheStatus(): Promise<{ bytes: number; last: { at: number; days: number | 'all'; bytes?: number; count?: number; error?: string } | null }>;
       httpCacheClear(days: 7 | 30 | 'all'): Promise<{ restarting?: boolean; bytes?: number }>;
       profileCleanupStatus(): Promise<ProfileCleanupResult | null>;

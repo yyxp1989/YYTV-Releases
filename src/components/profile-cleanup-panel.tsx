@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type Ref } from 'react';
 import { formatCacheBytes } from '@/lib/video-cache-groups';
 import type { ProfileCleanupGroup, ProfileCleanupItem, ProfileCleanupResult } from '@/lib/profile-cleanup';
 import { SectionTitle } from './settings-shared';
@@ -11,9 +11,10 @@ const labels: Record<ProfileCleanupGroup, string> = {
   browser: '浏览器代码与图形缓存',
   duplicates: '临时日志与锁文件副本',
   legacyBackups: '旧式升级文件夹备份',
+  legacyHghub: '旧模块资料',
 };
 
-export function ProfileCleanupPanel() {
+export function ProfileCleanupPanel({ scanButtonRef }: { scanButtonRef: Ref<HTMLButtonElement> }) {
   const desktopMedia = useDesktopMedia();
   const [items, setItems] = useState<ProfileCleanupItem[] | null>(null);
   const [selected, setSelected] = useState<ProfileCleanupGroup[]>([]);
@@ -33,7 +34,7 @@ export function ProfileCleanupPanel() {
     try {
       const found = await window.libreTVDesktop!.profileCleanupScan();
       setItems(found);
-      setSelected(found.filter(item => item.count && item.id !== 'legacyBackups').map(item => item.id));
+      setSelected(found.filter(item => item.count && item.id !== 'legacyBackups' && item.id !== 'legacyHghub').map(item => item.id));
     } catch { setError('无法扫描配置目录，请稍后重试。'); }
     finally { setPhase(undefined); }
   };
@@ -54,7 +55,7 @@ export function ProfileCleanupPanel() {
   return <section className="profile-location-panel" aria-label="清理配置目录">
     <SectionTitle title="清理配置目录" />
     <p className="profile-location-help">清理完成后 YYTV 可正常运行，继续使用当前配置、登录、关注和进度。当前版本和回滚版本的运行文件会保留。</p>
-    <button type="button" className="btn-ghost text-sm" disabled={!!phase} onClick={() => void scan()}>
+    <button ref={scanButtonRef} type="button" className="btn-ghost text-sm" disabled={!!phase} onClick={() => void scan()}>
       {phase === 'scanning' ? '正在扫描…' : items ? '重新扫描' : '扫描可清理项'}
     </button>
     {items && (available ? <>

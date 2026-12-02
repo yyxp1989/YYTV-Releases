@@ -6,7 +6,6 @@ directories:
   buildResources: .desktop
 files:
   - '*.cjs'
-  - hghub/agent.cjs
   - hongguo/episode-directory.cjs
   - hongguo/rankings.json
   - hongguo/original-novels.json
@@ -24,14 +23,6 @@ extraResources:
       - yytv-lvguo
       - LICENSE
       - build-id
-  - from: .desktop/hghub
-    to: hghub
-    filter:
-      - module.json
-      - LICENSE
-      - HGhubAgent.app/**/*
-  - from: desktop/hghub
-    to: hghub-build
   - from: .desktop/YYTV Update Helper
     to: YYTV Update Helper
   - from: .desktop/server.tar.gz

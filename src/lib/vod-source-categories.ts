@@ -33,16 +33,21 @@ function catalogLabel(name: string) {
 
 /** Sources sometimes name child categories by region only. Follow their declared parent in that case. */
 export function parseVodSourceCategories(input: unknown): VodSourceCategory[] {
-  if (!Array.isArray(input)) return [];
+  return readVodSourceCategories(input).categories;
+}
+
+export function readVodSourceCategories(input: unknown): { categories: VodSourceCategory[]; complete: boolean } {
+  if (!Array.isArray(input)) return { categories: [], complete: false };
   type Category = { name: string; id: string; parent: string };
   const items: Category[] = [];
+  let complete = true;
   const append = (rows: unknown[], inheritedParent = '', depth = 0) => {
-    if (depth >= 8) return;
+    if (depth >= 8) { complete &&= rows.length === 0; return; }
     for (const value of rows) {
-      if (items.length >= 80) return;
-      if (!value || typeof value !== 'object') continue;
+      if (items.length >= 80) { complete = false; return; }
+      if (!value || typeof value !== 'object') { complete = false; continue; }
       const { type_id, type_pid, type_name, children } = value as Record<string, unknown>;
-      if (typeof type_name !== 'string' || !type_name.trim()) continue;
+      if (typeof type_name !== 'string' || !type_name.trim()) { complete = false; continue; }
       const id = categoryId(type_id), explicitParent = categoryId(type_pid);
       items.push({ name: type_name.trim().slice(0, 48), id, parent: explicitParent && explicitParent !== '0' ? explicitParent : inheritedParent });
       if (Array.isArray(children)) append(children, id, depth + 1);
@@ -51,7 +56,7 @@ export function parseVodSourceCategories(input: unknown): VodSourceCategory[] {
   append(input);
   const byId = new Map(items.filter(item => item.id).map(item => [item.id, item]));
   const seen = new Set<string>();
-  return items.flatMap(item => {
+  const categories = items.flatMap(item => {
     let kinds = categoryKinds(item.name), parent = item.parent;
     for (let depth = 0; parent && depth < 8; depth++) {
       const group = byId.get(parent);
@@ -71,6 +76,7 @@ export function parseVodSourceCategories(input: unknown): VodSourceCategory[] {
       return [{ name: item.name, kind, ...(item.id && { typeId: item.id }) }];
     });
   });
+  return { categories, complete };
 }
 
 export function adultVodCatalog(categories: VodSourceCategory[] = []): VodAdultCatalog {
@@ -79,6 +85,16 @@ export function adultVodCatalog(categories: VodSourceCategory[] = []): VodAdultC
   return {
     ids: [...new Set(adult.flatMap(category => category.typeId ? [category.typeId] : []))].sort(),
     names: [...new Set(adult.map(category => catalogLabel(category.name)).filter(name => !ordinaryNames.has(name)))].sort(),
+  };
+}
+
+export function mergeAdultVodCatalog(categories: VodSourceCategory[], saved?: VodAdultCatalog): VodAdultCatalog | undefined {
+  if (!categories.length) return saved;
+  const current = adultVodCatalog(categories);
+  const ambiguousNames = new Set(categories.filter(category => category.kind !== 'adult').map(category => catalogLabel(category.name)));
+  return {
+    ids: [...new Set([...current.ids, ...(Array.isArray(saved?.ids) ? saved.ids : [])])],
+    names: [...new Set([...current.names, ...(Array.isArray(saved?.names) ? saved.names : [])])].filter(name => !ambiguousNames.has(name)),
   };
 }
 

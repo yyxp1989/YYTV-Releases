@@ -2,7 +2,8 @@
 
 import { api } from './client-api';
 import { normalizeSubscriptionUrl } from './source-list';
-import { useAppStore } from './store';
+import { sourceCheckFingerprint, sourceIdentity } from './source-policy';
+import { keyBelongsToSubscription, subKeyPrefix, useAppStore } from './store';
 import { describeParseStats } from './tvbox-parser';
 import type { AuthStatusResponse, SourceListPayload, SubscriptionParseStats } from './types';
 import { recoverLegacyPresetSources } from './legacy-source-migration';
@@ -41,9 +42,26 @@ export async function syncSourceSubscription(rawUrl: string): Promise<Subscripti
 /** Apply an already reviewed payload without fetching a possibly changed remote file again. */
 export function applySourceSubscription(rawUrl: string, payload: SourceListPayload, reviewed = false, local = false): SubscriptionSyncResult {
   const url = normalizeSubscriptionUrl(rawUrl);
-  const { name, sources, liveSources, stats } = payload;
+  const { name, stats } = payload;
+  const sources = [...payload.sources], liveSources = [...payload.liveSources];
   const store = useAppStore.getState();
   if (!sources.length && !liveSources.length && !(reviewed && store.subscriptions.some(sub => sub.url === url))) throw new Error('订阅内容为空');
+  const prefix = subKeyPrefix(url);
+  const owned = store.customAPIs.filter(row => keyBelongsToSubscription(row.key, prefix));
+  if (!reviewed) {
+    const byUrl = new Map(owned.map(row => [sourceIdentity(row.url), row]));
+    for (const [index, row] of sources.entries()) {
+      const old = byUrl.get(sourceIdentity(row.url));
+      if (old && sourceCheckFingerprint(old) !== sourceCheckFingerprint(row)) sources[index] = old;
+    }
+  }
+  if (stats?.truncated) {
+    const vodIdentities = new Set(sources.map(row => sourceIdentity(row.url)));
+    const liveUrls = new Set(liveSources.map(row => row.url));
+    sources.push(...owned.filter(row => !vodIdentities.has(sourceIdentity(row.url))));
+    liveSources.push(...store.liveSubscriptions.filter(row => row.fromSubscriptions.includes(url) && !liveUrls.has(row.url))
+      .map(({ url, name, epg }) => ({ url, name: name || url, epg })));
+  }
   const vodCount = store.applySubscriptionSources(url, sources, reviewed);
   const liveCount = store.applySubscriptionLive(url, liveSources);
   // 仅对本订阅引用的直播源记录同步时间（多归属：共享源也会被标记为新鲜，

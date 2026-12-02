@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { fetchUpstream } from '@/lib/fetch-utils';
-import { hgChannelsToCategories, parseHgPackageText } from '@/lib/hg-source';
-import { hgHome, hgPlayback } from '@/lib/hg-edge';
+import { hgChannelsToCategories, normalizeHgSourceMeta, parseHgPackageText, type HgSourceMeta } from '@/lib/hg-source';
+import { hgDetail, hgHome, hgPlayback } from '@/lib/hg-edge';
 import { hgPlaybackResult } from '@/lib/hg-mapping';
+import { probePlayback } from '@/lib/playback-probe';
+import { readSourceListText } from '@/lib/source-list-input';
+import { withHostLimit } from '@/lib/host-gate';
+import { isSupplement } from '@/lib/actor-identity';
 import { checkVodSource } from '@/lib/source-check';
 import { normalizeUrl } from '@/lib/source-list';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
@@ -15,50 +19,68 @@ function isJsonUrl(url: string) {
   try { return /\.json$/i.test(new URL(url).pathname); } catch { return false; }
 }
 
-/**
- * hg.json 专用测活：解析插件包（不执行 code），握手取首页，再解析首个样本的播放地址并校验清单。
- * 只有清单能读出来才返回 playable；任何一步失败都按具体层归因。
- */
-async function checkHgSource(url: string, signal: AbortSignal): Promise<SourceCheckResult | null> {
-  if (!isJsonUrl(url)) return null;
+async function checkHgSource(meta: HgSourceMeta, requestSignal: AbortSignal): Promise<SourceCheckResult> {
   const started = Date.now();
-  const elapsed = () => Date.now() - started;
-  const response = await fetchUpstream(url, { timeoutMs: 8000, headers: { Accept: 'application/json' }, signal });
-  if (!response.ok) return { status: 'unreachable', ms: elapsed(), error: `HTTP ${response.status}` };
-  const text = await response.text();
-  const parsed = parseHgPackageText(text);
-  if (!parsed) return null;
-  const { meta } = parsed;
-  const base = { hg: meta, categories: hgChannelsToCategories(meta) } as Partial<SourceCheckResult>;
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(14000)]);
+  const categories = hgChannelsToCategories(meta);
+  const result = (status: SourceCheckResult['status'], details: Partial<SourceCheckResult> = {}): SourceCheckResult =>
+    ({ hg: meta, categories, categoryEvidence: 'sample', ms: Date.now() - started, status, ...details });
   const originVerdict = await checkUpstreamAllowed(meta.origin);
-  if (!originVerdict.ok) return { status: 'restricted', ms: elapsed(), error: originVerdict.reason, ...base };
+  if (!originVerdict.ok) return result('restricted', { error: originVerdict.reason });
+
+  let count: number | undefined, sampleTitle: string | undefined;
   try {
-    const home = await hgHome(meta.origin, { page: 1, size: 3, signal });
-    const sample = home.items[0];
-    if (!sample) return { status: 'no-sample', ms: elapsed(), count: 0, error: '首页没有样本，无法测活', ...base };
-    const playback = await hgPlayback(meta.origin, String(sample.id), 1, signal);
-    const resolved = hgPlaybackResult(playback);
-    if (!resolved) return { status: 'no-sample', ms: elapsed(), count: home.items.length, sampleTitle: sample.title, error: '播放接口未返回地址', ...base };
-    const verdict = await checkUpstreamAllowed(resolved.url);
-    if (!verdict.ok) return { status: 'restricted', ms: elapsed(), count: home.items.length, sampleTitle: sample.title, error: verdict.reason, ...base };
-    const media = await fetchUpstream(resolved.url, { timeoutMs: 8000, headers: resolved.headers, signal });
-    if (!media.ok) return { status: 'media-unavailable', ms: elapsed(), count: home.items.length, sampleTitle: sample.title, error: `清单 HTTP ${media.status}`, ...base };
-    const head = (await media.text()).slice(0, 2048);
-    if (!/^#EXTM3U/.test(head)) {
-      return { status: 'media-unavailable', ms: elapsed(), count: home.items.length, sampleTitle: sample.title, error: '播放地址不是 HLS 清单', ...base };
+    const withOrigin = <T,>(task: () => Promise<T>) => withHostLimit(meta.origin, () => { signal.throwIfAborted(); return task(); });
+    const home = await withOrigin(() => hgHome(meta.origin, { page: 1, size: 3, signal }));
+    count = home.items.length;
+    const samples = home.items.filter(row => row && /^[\w-]{1,128}$/.test(String(row.id)) && !isSupplement(row.title ?? '')).slice(0, 2);
+    if (!samples.length) return result('no-sample', { count, error: '首页暂无可测样本' });
+
+    let blocked = false;
+    let error = '样本未提供可用分集地址';
+    for (const sample of samples) {
+      sampleTitle = sample.title;
+      const id = String(sample.id);
+      try {
+        const detail = await withOrigin(() => hgDetail(meta.origin, id, signal))
+          .catch(() => { signal.throwIfAborted(); return undefined; });
+        const episode = detail?.episodes?.find(row => Number.isSafeInteger(row?.ep_num) && row.ep_num! > 0 && !isSupplement(row.title ?? ''));
+        const playback = await withOrigin(() => hgPlayback(meta.origin, id, episode?.ep_num ?? 1, signal));
+        const resolved = hgPlaybackResult(playback);
+        if (!resolved) continue;
+        const media = await withHostLimit(resolved.url, () => { signal.throwIfAborted(); return probePlayback(resolved.url, signal); });
+        if (media.playable) return result('playable', { count, sampleTitle, height: media.height });
+        error = media.error?.match(/^HTTP \d{3}$/)?.[0] ?? '媒体样本未通过';
+        blocked ||= /HTTP (?:401|403|429|451)|拒绝请求/.test(media.error ?? '');
+      } catch (failure) {
+        signal.throwIfAborted();
+        blocked ||= failure instanceof Error && /HTTP (?:401|403|429|451)|拒绝请求/.test(failure.message);
+        error = '无法读取样本分集';
+      }
     }
-    return { status: 'playable', ms: elapsed(), count: home.items.length, sampleTitle: sample.title, ...base };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'hg 源测活失败';
-    const status = /超时|timeout|aborted/i.test(message) ? 'unreachable' : 'invalid';
-    return { status, ms: elapsed(), error: message, ...base };
+    return result(blocked ? 'restricted' : 'media-unavailable', { count, sampleTitle, error });
+  } catch (failure) {
+    requestSignal.throwIfAborted();
+    const message = failure instanceof Error ? failure.message : '';
+    const error = signal.aborted ? '检测超时' : '无法读取 HG 源接口';
+    if (/HTTP (?:401|403|429|451)|拒绝请求/.test(message)) return result('restricted', { count, sampleTitle, error });
+    return result(count === undefined ? 'unreachable' : 'media-unavailable', { count, sampleTitle, error });
   }
+}
+
+async function readHgMeta(url: string, signal: AbortSignal) {
+  const response = await fetchUpstream(url, { timeoutMs: 8000, headers: { Accept: 'application/json' }, signal });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return parseHgPackageText(await readSourceListText(response))?.meta;
 }
 
 export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
-  let body: { url?: unknown; name?: unknown; scope?: unknown; detail?: unknown };
+  let body: { url?: unknown; name?: unknown; scope?: unknown; detail?: unknown; hg?: unknown };
   try { body = await req.json(); }
   catch { return NextResponse.json({ error: '请求格式错误' }, { status: 400 }); }
   const url = normalizeUrl(body?.url, true);
@@ -66,9 +88,22 @@ export async function POST(req: Request) {
   const verdict = await checkUpstreamAllowed(url);
   if (!verdict.ok) return NextResponse.json<SourceCheckResult>({ status: 'invalid', ms: 0, error: verdict.reason });
 
-  // hg.json 走独立解码链路；其余仍按 CMS 采集接口测活。
-  const hg = await checkHgSource(url, req.signal);
-  if (hg) return NextResponse.json(hg, { headers: { 'Cache-Control': 'no-store' } });
+  let hg = normalizeHgSourceMeta(body?.hg);
+  if (body?.hg != null && !hg) {
+    return NextResponse.json<SourceCheckResult>({ status: 'invalid', ms: 0, error: 'HG 源资料无效' });
+  }
+  if (!hg && isJsonUrl(url)) {
+    try { hg = (await readHgMeta(url, req.signal)) ?? null; }
+    catch (failure) {
+      req.signal.throwIfAborted();
+      const code = failure instanceof Error ? failure.message.match(/^HTTP \d{3}$/)?.[0] : undefined;
+      return NextResponse.json<SourceCheckResult>({
+        status: code && /^HTTP (?:401|403|429|451)$/.test(code) ? 'restricted' : 'unreachable',
+        ms: 0, error: code ?? '无法读取源配置',
+      }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+  }
+  if (hg) return NextResponse.json(await checkHgSource(hg, req.signal), { headers: { 'Cache-Control': 'no-store' } });
 
   const result = await checkVodSource({
     key: 'source-check', url, name: typeof body.name === 'string' ? body.name.slice(0, 120) : '点播源',

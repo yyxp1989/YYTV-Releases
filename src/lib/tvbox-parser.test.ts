@@ -271,8 +271,8 @@ describe('parseSubscriptionPayload', () => {
   it('identifies executable packages, skips them in mixed lists and recognizes repository indexes', () => {
     const plugin = { schemaVersion: 1, manifest: { id: 'demo.source', name: '测试插件', runtime: { kind: 'quickjs' } },
       code: 'throw new Error("must never run")', updateUrls: ['https://plugin.example/hg.json'] };
-    expect(() => parseSubscriptionPayload(plugin)).toThrow(/HGhubX 视频源插件/);
-    expect(() => parseSubscriptionPayload({ sources: [plugin] })).toThrow(/HGhubX 视频源插件/);
+    expect(() => parseSubscriptionPayload(plugin)).toThrow(/视频源插件格式暂不支持/);
+    expect(() => parseSubscriptionPayload({ sources: [plugin] })).toThrow(/视频源插件格式暂不支持/);
     expect(parseSubscriptionPayload({ sources: [plugin, { name: '直连', api: 'https://safe.example/api' }] }))
       .toMatchObject({ sources: [{ name: '直连' }], stats: { skippedByReason: { hghubPlugin: 1 } } });
     expect(() => parseSubscriptionPayload({ urls: [{ name: '仓库', url: 'https://index.example/list.json' }] })).toThrow(/TVBox 多仓索引/);

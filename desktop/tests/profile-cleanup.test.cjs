@@ -37,7 +37,7 @@ test('manual profile cleanup handles known debris only after the explicitly requ
     'Cache/Cache_Data/entry', 'Service Worker/CacheStorage/video',
   ].map(name => write(path.join(profile, name))));
   const cleanup = new ProfileCleanup(profile, app, idFile);
-  assert.deepEqual((await cleanup.scan()).map(({ id, count }) => [id, count]), [['runtime', 1], ['browser', 1], ['duplicates', 2], ['legacyBackups', 1]]);
+  assert.deepEqual((await cleanup.scan()).map(({ id, count }) => [id, count]), [['runtime', 1], ['browser', 1], ['duplicates', 2], ['legacyBackups', 1], ['legacyHghub', 0]]);
   await assert.rejects(cleanup.schedule(['../Backups'], '/'));
   const nonce = await cleanup.schedule(['runtime', 'duplicates'], '/library');
   assert.equal(cleanup.consume(), null);
@@ -68,4 +68,62 @@ test('manual profile cleanup handles known debris only after the explicitly requ
   assert.equal(newBuild.consume(legacyNonce).count, 1);
   await assert.rejects(fs.lstat(legacy), { code: 'ENOENT' });
   for (const name of preserved) assert.equal(await fs.readFile(name, 'utf8'), 'fixture');
+});
+
+test('opt-in cleanup removes only retired embedded module data from the profile and macOS Library', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'yytv-retired-module-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'iCloud/YYTV'), library = path.join(root, 'Library');
+  const appData = path.join(library, 'Application Support'), app = path.join(root, 'YYTV.app');
+  const idFile = path.join(app, 'Contents/Resources/server-build-id');
+  const embedded = 'com.hghubx.yytv-embedded';
+  const write = async file => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'fixture');
+  };
+  await write(idFile);
+  const oldData = ['HGhubHost', 'HGhubModules'].map(name => path.join(profile, name))
+    .concat([path.join(appData, 'YYTV HGhub/Modules'), path.join(appData, embedded),
+      path.join(library, 'Caches', embedded), path.join(library, 'WebKit', embedded)]);
+  for (const dir of oldData) await write(path.join(dir, 'old-data'));
+  const retained = [path.join(profile, 'Cookies'), path.join(profile, 'Hongguo/keep'),
+    path.join(profile, 'Backups/keep.zip'), path.join(appData, 'YYTV HGhub/keep'),
+    path.join(appData, 'com.hghubx/keep'), path.join(library, 'WebKit/hghubx/keep')];
+  for (const file of retained) await write(file);
+  await fs.symlink(retained.at(-1), path.join(oldData[0], 'nested-link'));
+  const cleanup = new ProfileCleanup(profile, app, idFile, { appData, library });
+  const group = (await cleanup.scan()).find(entry => entry.id === 'legacyHghub');
+  assert.equal(group.count, 6);
+  assert.ok(group.bytes > 0);
+  const other = await cleanup.schedule(['runtime'], '/');
+  assert.equal(cleanup.consume(other).count, 0);
+  for (const dir of oldData) await fs.access(dir);
+  const nonce = await cleanup.schedule(['legacyHghub'], '/');
+  for (const dir of oldData) await fs.access(dir);
+  assert.equal(cleanup.consume(nonce).count, 6);
+  assert.equal((await cleanup.scan()).find(entry => entry.id === 'legacyHghub').count, 0);
+  for (const dir of oldData) await assert.rejects(fs.access(dir), { code: 'ENOENT' });
+  for (const file of retained) assert.equal(await fs.readFile(file, 'utf8'), 'fixture');
+});
+
+test('retired-module scan skips symlinked locations and a directory containing the active profile', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'yytv-retired-paths-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const library = path.join(root, 'Library'), appData = path.join(library, 'Application Support');
+  const embedded = 'com.hghubx.yytv-embedded';
+  const profile = path.join(appData, embedded, 'personal-profile'), app = path.join(root, 'YYTV.app');
+  const idFile = path.join(app, 'Contents/Resources/server-build-id');
+  const standalone = path.join(library, 'WebKit/hghubx'), cache = path.join(library, 'Caches');
+  await Promise.all([profile, path.dirname(idFile), standalone, cache].map(dir => fs.mkdir(dir, { recursive: true })));
+  await fs.writeFile(idFile, 'current');
+  await fs.symlink(standalone, path.join(cache, embedded));
+  await fs.symlink(standalone, path.join(profile, 'HGhubHost'));
+  await fs.writeFile(path.join(standalone, 'keep'), 'fixture');
+  const cleanup = new ProfileCleanup(profile, app, idFile, { appData, library });
+  assert.equal((await cleanup.scan()).find(entry => entry.id === 'legacyHghub').count, 0);
+  const nonce = await cleanup.schedule(['legacyHghub'], '/');
+  assert.equal(cleanup.consume(nonce).count, 0);
+  await fs.access(profile);
+  assert.equal(await fs.readFile(path.join(standalone, 'keep'), 'utf8'), 'fixture');
+  assert.ok((await fs.lstat(path.join(cache, embedded))).isSymbolicLink());
 });

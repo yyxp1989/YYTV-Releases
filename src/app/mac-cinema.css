@@ -145,10 +145,6 @@ body:has(.mac-titlebar) .cinema-play:hover { background: #0858b3; }
   .mac-titlebar .cache-nav-bytes { display: none; }
   .mac-reader .reader-topbar nav .reader-action { padding-inline: 6px; }
 }
-@media (max-width: 860px) {
-  .mac-titlebar .site-header-inner:has(> a[href="/hghub"]) { flex-wrap: wrap; row-gap: 5px; padding-block: 5px; }
-  .mac-titlebar .site-header-inner:has(> a[href="/hghub"]) .topbar-search { order: 3; flex-basis: 100%; max-width: none; padding-inline-start: 0; }
-}
 @media (max-width: 740px) {
   .mac-titlebar .site-header-inner { flex-wrap: wrap; padding-block: 5px; }
   .mac-titlebar .topbar-search { order: 2; max-width: none; min-width: 180px; }
