@@ -1,8 +1,9 @@
-import type { SearchResultItem, VideoDetail } from './types';
+import type { SearchResultItem, SourceConfig, VideoDetail } from './types';
 import { artworkUrl } from './artwork-url';
 import { actorInCast, isSupplement } from './actor-identity';
 import { plainSynopsis } from './synopsis';
 import { normalizeTitle } from './catalog';
+import { adultVodCatalog, isExplicitAdultCategory, matchesAdultVodCatalog, parseVodSourceCategories } from './vod-source-categories';
 
 export { normalizeTitle } from './catalog';
 
@@ -23,17 +24,26 @@ export function cmsRequestHeaders(): Record<string, string> {
   return { ...UA_HEADERS };
 }
 
+export function cmsApiUrl(base: string, params: Record<string, string>): string {
+  const url = new URL(base);
+  for (const key of ['ac', 'wd', 'pg', 'ids']) url.searchParams.delete(key);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url.href;
+}
+
 /** 搜索响应 → 统一结果列表 */
 export function parseSearchList(
   data: unknown,
-  source: { key: string; name: string; url: string; isAdult?: boolean }
+  source: Pick<SourceConfig, 'key' | 'name' | 'url' | 'isAdult' | 'adultOnly' | 'adultCatalog'>
 ): SearchResultItem[] {
   if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效');
-  const list = (data as { list?: unknown }).list;
+  const { list, class: upstreamClasses } = data as { list?: unknown; class?: unknown };
   // 部分源站无结果时返回 list: null（而非 []），视为空结果而非格式错误
   if (list !== null && list !== undefined && !Array.isArray(list)) {
     throw new Error('API返回的数据格式无效');
   }
+  const categories = parseVodSourceCategories(upstreamClasses);
+  const adultCatalog = categories.length ? adultVodCatalog(categories) : source.adultCatalog;
   return (Array.isArray(list) ? list : []).map((item) => {
     const vod = item as Record<string, unknown>;
     return {
@@ -50,7 +60,7 @@ export function parseSearchList(
       actor: typeof vod.vod_actor === 'string' ? vod.vod_actor.slice(0, 20000) : undefined,
       ...episodeMetadata(vod),
       sourceUrl: source.url,
-      isAdult: source.isAdult,
+      isAdult: matchesAdultVodCatalog(vod, adultCatalog) || source.isAdult || source.adultOnly || isAdultContent(typeof vod.type_name === 'string' ? vod.type_name : undefined) || undefined,
     };
   });
 }
@@ -92,13 +102,16 @@ export function extractM3u8FromText(text: string): string[] {
 /** 详情 JSON 响应 → 统一详情 */
 export function parseDetail(
   data: unknown,
-  source: { key: string; name: string; url: string }
+  source: Pick<SourceConfig, 'key' | 'name' | 'url' | 'isAdult' | 'adultOnly' | 'adultCatalog'>
 ): VideoDetail {
-  const d = data as { list?: Record<string, unknown>[] };
+  const d = data as { list?: Record<string, unknown>[]; class?: unknown };
   if (!d || !Array.isArray(d.list) || d.list.length === 0) {
     throw new Error('获取到的详情内容无效');
   }
   const vod = d.list[0];
+  const categories = parseVodSourceCategories(d.class);
+  const evidence = categories.length ? adultVodCatalog(categories) : source.adultCatalog;
+  const adult = source.isAdult || source.adultOnly || isAdultContent(str(vod.type_name)) || matchesAdultVodCatalog(vod, evidence);
   const labeled = extractEpisodeList(String(vod.vod_play_url ?? ''));
   let episodes = labeled.map((ep) => ep.url);
   if (episodes.length === 0) {
@@ -108,6 +121,7 @@ export function parseDetail(
     episodes,
     ...(labeled.length ? { episodeLabels: labeled.map((ep) => ep.label) } : {}),
     videoInfo: {
+      ...(adult && { isAdult: true }),
       title: str(vod.vod_name),
       cover: artworkUrl(vod.vod_pic, source.url),
       desc: plainSynopsis(vod.vod_content) || plainSynopsis(vod.vod_blurb),
@@ -176,19 +190,19 @@ export function parseDetailPageHtml(
 
 /** 敏感分类过滤（成人内容过滤，关键词与旧版保持一致） */
 const ADULT_KEYWORDS = [
-  '伦理片', '福利', '倫理片', '福利片', '日本伦理', '日本福利', '日本福利片', '日本伦理片', '擦边短剧', '擦边', '韩国伦理','里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒',
+  '福利', '擦边短剧', '擦边', '里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒',
   'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG',
   '网红主播', '色情片', '同性片', '福利视频', '无码高清', '有码高清', '91视频', '自拍偷拍', 'mini传媒', '福利片',
 ];
 
 export function isAdultContent(typeName: string | undefined): boolean {
   if (!typeName) return false;
-  return ADULT_KEYWORDS.some((k) => typeName.includes(k));
+  return isExplicitAdultCategory(typeName) || ADULT_KEYWORDS.some((k) => typeName.includes(k));
 }
 
-export function filterAdultResults<T extends { typeName?: string }>(items: T[], enabled: boolean): T[] {
+export function filterAdultResults<T extends { typeName?: string; isAdult?: boolean }>(items: T[], enabled: boolean): T[] {
   if (!enabled) return items;
-  return items.filter((item) => !isAdultContent(item.typeName));
+  return items.filter(item => !item.isAdult && !isAdultContent(item.typeName));
 }
 
 /**

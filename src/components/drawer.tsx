@@ -119,6 +119,7 @@ export function Drawer({
   useEffect(() => {
     if (!mounted) return;
     const handler = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog:modal')) return;
       if (e.key === 'Escape') {
         // 抽屉内若有确认弹窗等上层对话框（role=alertdialog），Esc 交给它处理，避免一并关闭抽屉
         if (document.querySelector('[role="alertdialog"]')) return;

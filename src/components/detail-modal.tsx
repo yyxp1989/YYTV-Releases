@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { knownMediaKind } from '@/lib/history-catalog';
+import { NO_MATCHING_VOD_SOURCES } from '@/lib/vod-source-tags';
 import { MAX_SEARCH_SOURCES, sourceSupportsKind, sourcesForKind } from '@/lib/source-policy';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceConfig, VideoDetail, VideoInfo } from '@/lib/types';
@@ -48,7 +49,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   candidates?: SearchResultItem[];
   lookupTitle?: string;
   recommendation?: RecommendItem;
-  catalogKind?: RecommendKind;
+  catalogKind?: RecommendKind | 'adult';
   sources?: SourceConfig[];
   automatic?: boolean;
   navigationKey?: string;
@@ -56,7 +57,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   onPlaybackStart?: () => void;
 }) {
   const store = useAppStore();
-  const mediaKind = recommendation?.kind || knownMediaKind(inferFollowKind(initialItem?.typeName)) || catalogKind;
+  const mediaKind = recommendation?.kind || catalogKind || knownMediaKind(inferFollowKind(initialItem?.typeName));
+  const inAdult = mediaKind === 'adult';
   const router = useRouter();
   const pathname = usePathname();
   const view = JSON.stringify([pathname, navigationKey]);
@@ -129,7 +131,14 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     if (!open) { setDetail(null); setResolvedItem(null); setError(''); return; }
     const controller = new AbortController();
     const signal = controller.signal;
-    const searchSources = sourcesForKind(sources || [], mediaKind).slice(0, MAX_SEARCH_SOURCES);
+    const eligible = sourcesForKind(sources || [], mediaKind);
+    const searchSources = eligible.slice(0, MAX_SEARCH_SOURCES);
+    const eligibleKeys = new Set(eligible.map(source => source.key));
+    const isEligible = (candidate: SearchResultItem) => {
+      if (sources && !eligibleKeys.has(candidate.sourceKey)) return false;
+      const source = resolveSource(useAppStore.getState(), candidate.sourceKey, { url: candidate.sourceUrl, name: candidate.sourceName });
+      return !!source && sourceSupportsKind(source, mediaKind);
+    };
     const synopsisYear = recommendation?.year || initialItem?.year;
     let finished = false;
     const report = (value: DetailProgress) => {
@@ -156,12 +165,14 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     setLoading(true); setProgress(null); setError(''); setDetail(null); setResolvedItem(null); setVersions([]); setStreamedSynopsis(undefined);
     void (async () => {
       try {
-        let matches = candidates || (initialItem ? [initialItem] : []);
-        if (lookupTitle) {
-          if (!searchSources.length && !matches.length) throw new Error('请先添加并勾选点播源');
-          const match = (list: SearchResultItem[]) => recommendation?.releaseYears ? actorPlaybackCandidates(list, recommendation) : matchingCandidates(list, lookupTitle, recommendation?.year);
+        let matches = (candidates || (initialItem ? [initialItem] : [])).filter(isEligible);
+        const title = lookupTitle || (!matches.length ? initialItem?.name : undefined);
+        if (title && !searchSources.length && !matches.length) throw new Error(NO_MATCHING_VOD_SOURCES);
+        const match = (list: SearchResultItem[]) => recommendation?.releaseYears ? actorPlaybackCandidates(list, recommendation)
+          : matchingCandidates(list, title || '', recommendation?.year || initialItem?.year);
+        if (title) {
           try {
-            const result = await lookup(lookupTitle, '查找播放源');
+            const result = await lookup(title, '查找播放源');
             matches = [...new Map([...match(result.list), ...match(matches)].map(candidate => [`${candidate.sourceKey}:${candidate.vodId}`, candidate])).values()];
             if (!matches.length && recommendation?.titleAliases?.length) {
               for (const alias of recommendation.titleAliases.slice(0, 2)) {
@@ -180,8 +191,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
             matches = [...new Map([...fresh, ...matches].map(candidate => [`${candidate.sourceKey}:${candidate.vodId}`, candidate])).values()];
           } catch { controller.signal.throwIfAborted(); }
         }
-        matches = matches.filter(candidate => { const source = resolveSource(useAppStore.getState(), candidate.sourceKey, { url: candidate.sourceUrl, name: candidate.sourceName }); return !!source && sourceSupportsKind(source, mediaKind); });
-        if (!matches.length && lookupTitle && hasPreferredSources) { const fallback = await lookup(lookupTitle, '扩大播放源范围', true); matches = recommendation?.releaseYears ? actorPlaybackCandidates(fallback.list, recommendation) : matchingCandidates(fallback.list, lookupTitle, recommendation?.year); }
+        matches = matches.filter(isEligible);
+        if (!matches.length && title && hasPreferredSources) matches = match((await lookup(title, '查找其他已绑定的源', true)).list).filter(isEligible);
         signal.throwIfAborted();
         const groups = aggregateResults(matches);
         if (groups.length > 1 && !version) { setVersions(groups); return; }
@@ -189,10 +200,11 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
         const list = selected?.items || [];
         if (!list.length) throw new Error('所选点播源暂未找到这部影片，请尝试其他片名或点播源');
         setPool(list);
-        const candidateSynopsis = (manualItem ? [manualItem] : list).find(candidate => candidate.desc)?.desc;
+        const selectedManual = manualItem && isEligible(manualItem) && list.some(candidate => candidate.sourceKey === manualItem.sourceKey && candidate.vodId === manualItem.vodId) ? manualItem : null;
+        const candidateSynopsis = (selectedManual ? [selectedManual] : list).find(candidate => candidate.desc)?.desc;
         if (candidateSynopsis) setStreamedSynopsis(candidateSynopsis);
         // 目录先从少量候选中取回；播放时另行验证所选集的真实分片。
-        const directoryCandidates = manualItem ? [manualItem] : list;
+        const directoryCandidates = selectedManual ? [selectedManual] : list;
         let checked = 0;
         for (let offset = 0; offset < directoryCandidates.length; offset += 3) {
           signal.throwIfAborted();
@@ -264,7 +276,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     doubanId: recommendation?.doubanId,
     bangumiId: recommendation?.bangumiId,
   };
-  const querySynopsis = !!synopsisIdentity.title && !!(synopsisIdentity.year || synopsisIdentity.doubanId || synopsisIdentity.bangumiId);
+  const querySynopsis = !inAdult && !!synopsisIdentity.title && !!(synopsisIdentity.year || synopsisIdentity.doubanId || synopsisIdentity.bangumiId);
   const catalogSynopsis = useQuery({
     queryKey: ['catalog-synopsis', synopsisIdentity],
     queryFn: ({ signal }) => api.synopsis(synopsisIdentity, signal),
@@ -276,26 +288,26 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   const synopsis = catalogSynopsis.data?.synopsis || (!synopsisPending ? info?.desc || item.desc || streamedSynopsis : undefined);
   const synopsisProvider = catalogSynopsis.data?.provider === 'bangumi' ? 'Bangumi' : catalogSynopsis.data?.provider === 'douban' ? '豆瓣' : '点播源';
   const followIdentity = { title: recommendation?.title || item.name, year: recommendation?.year || info?.year || item.year, kind: recommendation?.kind || inferFollowKind(info?.typeName || item.typeName), cover: recommendation?.cover || info?.cover || item.pic, doubanId: recommendation?.doubanId, bangumiId: recommendation?.bangumiId };
-  const followed = useLiveQuery(() => open ? findFollow(followIdentity) : undefined, [open, followIdentity.title, followIdentity.year, followIdentity.doubanId, followIdentity.bangumiId]);
+  const followed = useLiveQuery(() => open && !inAdult ? findFollow(followIdentity) : undefined, [open, inAdult, followIdentity.title, followIdentity.year, followIdentity.doubanId, followIdentity.bangumiId]);
   const versionYear = catalogYear(version.split('|')[1]);
   const originalYear = catalogYear(recommendation?.year || initialItem?.year);
   const sameVersion = !versionYear || !originalYear || versionYear === originalYear;
   const watchIdentity = {
     title: recommendation?.title || initialItem?.name || lookupTitle || '',
     year: versionYear || originalYear,
-    kind: mediaKind,
+    kind: inAdult ? undefined : mediaKind,
     doubanId: sameVersion ? recommendation?.doubanId : undefined,
     bangumiId: sameVersion ? recommendation?.bangumiId : undefined,
     sourceKey: sameVersion ? initialItem?.sourceKey : undefined,
     vodId: sameVersion ? initialItem?.vodId : undefined,
   };
   const watchKey = JSON.stringify(watchIdentity);
-  const watchState = useLiveQuery(async () => open && watchIdentity.title
-    ? { key: watchKey, mark: await findManualWatch(watchIdentity) } : null, [open, watchKey]);
+  const watchState = useLiveQuery(async () => open && !inAdult && watchIdentity.title
+    ? { key: watchKey, mark: await findManualWatch(watchIdentity) } : null, [open, inAdult, watchKey]);
   const episodeMetadata = useQuery({
     queryKey: ['follow-episodes', followIdentity.title, followIdentity.year, followIdentity.kind, followIdentity.doubanId],
     queryFn: ({ signal }) => api.followEpisodes(followIdentity, signal),
-    enabled: open && !!followIdentity.title && !!followIdentity.year && followIdentity.kind !== 'movie',
+    enabled: open && !inAdult && !!followIdentity.title && !!followIdentity.year && followIdentity.kind !== 'movie',
     staleTime: 86400000, gcTime: 86400000, retry: false,
   });
   if (!open) return null;
@@ -334,15 +346,15 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     try {
       let selected = { item, source: resolveSource(useAppStore.getState(), item.sourceKey, { url: item.sourceUrl, name: item.sourceName }), index, url: detail.episodes[index] };
       const targetLabel = detailAvailability?.state === 'pv' ? detail.episodeLabels?.[index] && isPreviewLabel(detail.episodeLabels[index]) ? detail.episodeLabels[index] : 'PV / 预告' : detail.episodeLabels?.[index];
-      if (autoEnabled) selected = await choosePlayback(pool, { index, label: targetLabel, count: detail.episodes.length }, { signal: controller.signal, kind: knownMediaKind(followIdentity.kind), year: recommendation?.releaseYears?.includes(item.year || '') ? item.year : followIdentity.year });
+      if (autoEnabled) selected = await choosePlayback(pool, { index, label: targetLabel, count: detail.episodes.length }, { signal: controller.signal, kind: mediaKind || knownMediaKind(followIdentity.kind), year: recommendation?.releaseYears?.includes(item.year || '') ? item.year : followIdentity.year });
       if (controller.signal.aborted || !selected.source) return;
-      const sp = new URLSearchParams(buildWatchUrl({ sourceKey: selected.item.sourceKey, vodId: selected.item.vodId, index: selected.index, title: selected.item.name, sourceUrl: selected.source.url, detail: selected.source.detail, episodeUrl: selected.url, kind: followIdentity.kind }).split('?')[1]);
+      const sp = new URLSearchParams(buildWatchUrl({ sourceKey: selected.item.sourceKey, vodId: selected.item.vodId, index: selected.index, title: selected.item.name, sourceUrl: selected.source.url, detail: selected.source.detail, episodeUrl: selected.url, kind: inAdult ? 'adult' : followIdentity.kind }).split('?')[1]);
       sp.set('auto', autoEnabled ? '1' : '0');
       sp.set('context', savePlaybackContext(pool));
       if (item.year) sp.set('year', item.year);
       if (targetLabel) sp.set('episode', targetLabel);
       sp.set('count', String(detail.episodes.length));
-      void addSearchHistory(item.name).catch(() => {});
+      if (!inAdult) void addSearchHistory(item.name).catch(() => {});
       onClose();
       onPlaybackStart?.();
       router.push(`/watch?${sp.toString()}`);
@@ -407,8 +419,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
                   <Icon name="play" className="w-5 h-5" />
                   {selecting !== null ? '正在优选…' : loading ? '正在加载…' : primaryLabel}
                 </button>}
-                <FollowButton item={followIdentity} availability={detailAvailability} />
-                {watchIdentity.title && versions.length === 0 && <button type="button" className="detail-secondary detail-watched"
+                {!inAdult && <FollowButton item={followIdentity} availability={detailAvailability} />}
+                {!inAdult && watchIdentity.title && versions.length === 0 && <button type="button" className="detail-secondary detail-watched"
                   aria-pressed={markedWatched} disabled={savingWatched || watchState?.key !== watchKey || waitingForIdentity}
                   title={markedWatched ? '取消手动标记' : undefined} onClick={() => void toggleWatched()}>
                   <Icon name="check" className="w-4 h-4" />{markedWatched ? '已看完' : '标记已看完'}

@@ -75,9 +75,13 @@ interface PlayerShellProps {
   onOpenSources?: () => void;
   onOpenSettings?: () => void;
   playbackRate?: number;
+  initialMuted?: boolean;
+  onMutedChange?: (muted: boolean) => void;
   rateMenuOpen?: boolean;
   panelOpen?: boolean;
   url: string;
+  /** hg.json 源等需要随媒体请求携带的鉴权头（hls.js 的 xhrSetup 统一附加）。 */
+  headers?: Record<string, string>;
   sourceKey?: string;
   title: string;
   adFilter: boolean;
@@ -128,7 +132,10 @@ interface PlayerShellProps {
 export function PlayerShell({
   onAudioStatus,
   onOverlayTarget, onExpandedChange, onOpenEpisodes, onOpenRate, onOpenSources, onOpenSettings, playbackRate = 1, rateMenuOpen, panelOpen,
+  initialMuted = false,
+  onMutedChange,
   url,
+  headers,
   sourceKey,
   title,
   adFilter,
@@ -186,7 +193,7 @@ export function PlayerShell({
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
     onOverlayTarget, onExpandedChange, onOpenEpisodes, onOpenRate, onOpenSources, onOpenSettings, playbackRate, rateMenuOpen, panelOpen,
-    url, sourceKey, title, adFilter, autoplayNext, skipMark, autoSkipSegments,
+    url, headers, sourceKey, title, adFilter, autoplayNext, skipMark, autoSkipSegments, initialMuted, onMutedChange,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, cacheIdentity, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRefreshPlayback, onCancelSourceSwitch, onRequestSwitchSource,
@@ -194,7 +201,7 @@ export function PlayerShell({
   });
   propsRef.current = {
     onOverlayTarget, onExpandedChange, onOpenEpisodes, onOpenRate, onOpenSources, onOpenSettings, playbackRate, rateMenuOpen, panelOpen,
-    url, sourceKey, title, adFilter, autoplayNext, skipMark, autoSkipSegments,
+    url, headers, sourceKey, title, adFilter, autoplayNext, skipMark, autoSkipSegments, initialMuted, onMutedChange,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, cacheIdentity, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRefreshPlayback, onCancelSourceSwitch, onRequestSwitchSource,
@@ -283,6 +290,10 @@ export function PlayerShell({
       appendErrorMaxRetry: 5,
       // 组合 loader：广告过滤（blockAd 随设置）+ 片段缓存命中（cacheEnabled）
       loader: createHlsLoader(Hls, { blockAd: p.adFilter && !adSessionRef.current.disabled, source: p.sourceKey, cache: cacheEnabled, onFiltered }) as unknown as HlsConfig['loader'],
+      // hg 源：清单、分片与 AES-128 密钥请求都要带 CDN 鉴权头
+      ...(p.headers && Object.keys(p.headers).length > 0 ? {
+        xhrSetup: (xhr: XMLHttpRequest) => { for (const [key, value] of Object.entries(p.headers!)) xhr.setRequestHeader(key, value); },
+      } : {}),
     };
   };
 
@@ -705,6 +716,7 @@ export function PlayerShell({
       url: initialUrl,
       type: 'm3u8',
       volume: 0.8,
+      muted: propsRef.current.initialMuted,
       autoplay: true,
       pip: false,
       autoMini: false,
@@ -758,6 +770,7 @@ export function PlayerShell({
       },
     });
     artRef.current = art;
+    art.on('video:volumechange', () => propsRef.current.onMutedChange?.(art.video.muted));
     // ArtPlayer 自带的延迟重连会重新加载初始 URL，与这里的原源恢复和换集竞争。
     art.off('video:error');
     audioControllerRef.current = new AudioNormalizationController(art.video, status => onAudioStatusRef.current?.(status));

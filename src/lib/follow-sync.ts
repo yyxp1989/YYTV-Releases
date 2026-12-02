@@ -3,8 +3,7 @@ import { knownMediaKind } from './history-catalog';
 import { api } from './client-api';
 import { db, updateShared } from './db';
 import { inspectFollow } from './follow-check';
-import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from './store';
-import { validateSourceUrl } from './utils';
+import { selectedVodSources, useAppStore } from './store';
 import { followTab, mergeFollowAvailability } from './following';
 
 const listeners = new Set<() => void>();
@@ -13,10 +12,6 @@ const queue = new Map<string, boolean>(), requested = new Set<string>();
 let status = { running: false, completed: 0, total: 0 };
 const publish = () => { revision++; for (const listener of listeners) listener(); };
 export const followSync = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, snapshot: () => revision, status: () => status };
-type SourceState = Pick<ReturnType<typeof useAppStore.getState>, 'customAPIs' | 'envSources' | 'selectedKeys' | 'sourceHealth' | 'subscriptions'> & Partial<Pick<ReturnType<typeof useAppStore.getState>, 'sourcePreferences'>>;
-export function followSources(store: SourceState = useAppStore.getState()) {
-  return [...new Set(store.selectedKeys)].map((key) => resolveSource(store, key)).filter((source): source is NonNullable<typeof source> => !!source && validateSourceUrl(source.url) && !isSourceDisabled(store, source.key) && !isInDisabledSubscription(store, source.key));
-}
 export function enqueueFollowChecks(ids: string[], { includeCompleted = false }: { includeCompleted?: boolean } = {}): Promise<void> {
   if (!active) { requested.clear(); status = { running: true, completed: 0, total: 0 }; }
   for (const id of ids) {
@@ -34,7 +29,7 @@ export function enqueueFollowChecks(ids: string[], { includeCompleted = false }:
           const entry = await db.follows.get(id); if (!entry || (!includeCompleted && followTab(entry) === 'completed')) continue;
           const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 90000);
           try {
-            const result = await inspectFollow(entry, followSources(), {
+            const result = await inspectFollow(entry, selectedVodSources(useAppStore.getState()), {
               search: (title, sources, signal) => api.search(title, sources, useAppStore.getState().yellowFilter, { signal, kind: knownMediaKind(entry.kind), includeBackups: true }),
               detail: (candidate, source, signal) => api.detail(candidate.vodId, source, signal, knownMediaKind(entry.kind)),
               episodes: (identity, signal) => identity.kind === 'movie' || !identity.year ? Promise.resolve({}) : api.followEpisodes(identity, signal),

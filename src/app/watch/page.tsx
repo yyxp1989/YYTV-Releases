@@ -10,7 +10,7 @@ import { createPortal } from 'react-dom';
 import { PlayerEpisodeList, PlayerPreferences, PlayerRateMenu, PlayerSidePanel } from '@/components/player-panels';
 import type { AudioNormalizationStatus } from '@/lib/audio-normalization';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/client-api';
+import { api, ApiError } from '@/lib/client-api';
 import { syncUserData } from '@/lib/user-sync';
 // 播放器（artplayer + hls.js）按需加载：拆出独立 chunk，不占首屏 First Load JS
 const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) => m.PlayerShell), {
@@ -50,9 +50,10 @@ import { historyKind, knownMediaKind } from '@/lib/history-catalog';
 import { ServerControl } from '@/components/server-control';
 import { useDesktopMedia } from '@/components/use-desktop-media';
 import { playbackFormat } from '@/lib/playback-format';
-import { isAnimeEpisodeReference, isAnimeOnlySource } from '@/lib/source-policy';
+import { isAnimeEpisodeReference, isAnimeOnlySource, sourceSupportsKind } from '@/lib/source-policy';
 import { RECOMMEND_CATEGORIES } from '@/lib/recommend-catalog';
 import { matchEpisode } from '@/lib/auto-playback';
+import { isHgEpisodeReference } from '@/lib/hg-mapping';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -73,6 +74,8 @@ function WatchContent() {
   const router = useRouter();
   const store = useAppStore();
   const { verified } = useAuth();
+  const adult = searchParams.get('kind') === 'adult';
+  const allowed = verified && (!adult || store.adultPageEnabled);
   const { toast } = useToast();
 
   const sourceKey = searchParams.get('source') || '';
@@ -89,6 +92,7 @@ function WatchContent() {
   const [overlayTarget, setOverlayTarget] = useState<HTMLElement | null>(null);
   const [playerPanel, setPlayerPanel] = useState<'episodes' | 'settings' | 'rate' | null>(null);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [adultMuted, setAdultMuted] = useState(true);
   const [aspect, setAspect] = useState('default');
   const moreRef = useRef<HTMLDetailsElement>(null);
   const closeMoreMenu = useCallback(() => {
@@ -118,38 +122,56 @@ function WatchContent() {
   });
 
   // 详情查询：无 id（纯直连链接分享）时跳过
+  const initialKind = adult ? 'adult' : knownMediaKind(searchParams.get('kind'));
+  const allowedSource = source && (adult ? sourceSupportsKind(source, 'adult') : !source.isAdult && !source.adultOnly);
   const detailQuery = useQuery({
-    queryKey: ['detail', sourceKey, vodId, source?.url],
-    queryFn: ({ signal }) => api.detail(vodId, source!, signal, knownMediaKind(searchParams.get('kind'))),
-    enabled: Boolean(source && vodId && verified),
+    queryKey: ['detail', sourceKey, vodId, source?.url, initialKind, source?.adultCatalog],
+    queryFn: ({ signal }) => api.detail(vodId, source!, signal, initialKind),
+    enabled: Boolean(allowedSource && vodId && allowed),
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
 
+  const outsideCatalog = detailQuery.error instanceof ApiError && detailQuery.error.status === 403;
+  const awaitingScope = Boolean(vodId && source?.hasAdultCatalog && !detailQuery.data);
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
   const videoTitle = titleParam || detailQuery.data?.videoInfo?.title || '未知视频';
   const videoKind = historyKind({ kind: knownMediaKind(searchParams.get('kind')), typeName: detailQuery.data?.videoInfo.typeName });
 
   // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数
   const currentReference = useMemo(() => {
+    if (!allowed || outsideCatalog || awaitingScope) return '';
     if (episodes.length > 0) {
       const idx = Math.min(Math.max(indexParam, 0), episodes.length - 1);
       return episodes[idx] || directUrl;
     }
-    return directUrl;
-  }, [episodes, indexParam, directUrl]);
+    return adult ? '' : directUrl;
+  }, [episodes, indexParam, directUrl, adult, allowed, outsideCatalog, awaitingScope]);
 
+  const playbackKind = adult ? 'adult' : knownMediaKind(videoKind);
   const needsResolution = isAnimeEpisodeReference(currentReference);
-  const resolutionKind = knownMediaKind(searchParams.get('kind')) || (source && isAnimeOnlySource(source) ? 'anime' : undefined);
+  const resolutionKind = initialKind || (source && isAnimeOnlySource(source) ? 'anime' : undefined);
   const playbackQuery = useQuery({
     queryKey: ['anime-playback', currentReference, resolutionKind],
     queryFn: ({ signal }) => api.resolvePlayback(currentReference, signal, resolutionKind),
-    enabled: Boolean(verified && needsResolution), staleTime: 45000, gcTime: 60000,
+    enabled: Boolean(allowed && allowedSource && needsResolution), staleTime: 45000, gcTime: 60000,
     refetchOnWindowFocus: false, refetchOnReconnect: false, retry: 1,
   });
-  const currentUrl = needsResolution ? playbackQuery.data || '' : currentReference;
-  useEffect(() => { if (needsResolution && !currentUrl) playerApiRef.current?.pause(); }, [needsResolution, currentUrl]);
+  const hgReference = isHgEpisodeReference(currentReference);
+  const hgPlaybackQuery = useQuery({
+    queryKey: ['hg-playback', currentReference],
+    queryFn: async ({ signal }) => {
+      const response = await fetch(currentReference, { signal, cache: 'no-store' });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.url) throw new Error(payload?.error || `播放地址解析失败（HTTP ${response.status}）`);
+      return payload as { url: string; headers?: Record<string, string>; isHls?: boolean };
+    },
+    enabled: Boolean(allowed && allowedSource && hgReference),
+    staleTime: 30_000, gcTime: 60_000, retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+  const currentUrl = needsResolution ? playbackQuery.data || '' : hgReference ? hgPlaybackQuery.data?.url || '' : currentReference;
+  useEffect(() => { if ((needsResolution || hgReference) && !currentUrl) playerApiRef.current?.pause(); }, [needsResolution, hgReference, currentUrl]);
 
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
@@ -161,10 +183,10 @@ function WatchContent() {
     duration: playerApiRef.current?.getDuration() || Number(searchParams.get('duration')) || 0,
   });
   const autoSource = useAutoSource({
-    enabled: automatic,
+    enabled: automatic && allowed && !!allowedSource,
     manualOpen: switchOpen,
     title: videoTitle,
-    kind: knownMediaKind(videoKind),
+    kind: playbackKind,
     year: searchParams.get('year') || detailQuery.data?.videoInfo.year,
     context: searchParams.get('context') || '',
     current: { sourceKey, vodId, name: videoTitle, sourceName: source?.name || '', sourceUrl: source?.url },
@@ -182,15 +204,21 @@ function WatchContent() {
   });
   const recoverSource = autoSource.recover;
   useEffect(() => {
-    if (automatic && (detailQuery.isError || playbackQuery.isError) && !currentUrl) recoverSource(playbackQuery.isError ? '播放地址解析失败' : '剧集目录加载失败');
-  }, [automatic, detailQuery.isError, playbackQuery.isError, currentUrl, recoverSource]);
-  const playbackUrl = (url: string) => (automatic || needsResolution) && url && !url.startsWith('/api/proxy') ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
+    const playbackError = playbackQuery.isError || hgPlaybackQuery.isError;
+    if (allowed && automatic && (detailQuery.isError || playbackError) && !currentUrl) recoverSource(playbackError ? '播放地址解析失败' : '剧集目录加载失败');
+  }, [allowed, automatic, detailQuery.isError, playbackQuery.isError, hgPlaybackQuery.isError, currentUrl, recoverSource]);
+  const playbackUrl = (url: string) => hgReference ? url : (automatic || needsResolution) && url && !url.startsWith('/api/proxy') ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
 
   const currentEpisodeLabel = detailQuery.data?.episodeLabels?.[currentIndex] || searchParams.get('episode') || '';
   const refreshPlayback = async (signal: AbortSignal) => {
+    if (hgReference) {
+      const refreshed = await hgPlaybackQuery.refetch();
+      if (signal.aborted) return undefined;
+      return playbackUrl(refreshed.data?.url || '');
+    }
     let reference = currentReference;
     if (!needsResolution && source && vodId) {
-      const detail = await api.detail(vodId, source, signal, knownMediaKind(videoKind), true);
+      const detail = await api.detail(vodId, source, signal, playbackKind, true);
       const index = matchEpisode({ index: currentIndex, label: currentEpisodeLabel || undefined, count: episodes.length || Number(searchParams.get('count')) || 1 }, detail);
       if (index === undefined) return undefined;
       reference = detail.episodes[index];
@@ -232,23 +260,23 @@ function WatchContent() {
     const urlPos = parseInt(searchParams.get('position') || '0', 10) || 0;
     if (urlPos > 0) {
       // 换源位置只消费一次，之后刷新/重启从最新的持久化进度恢复。
-      if (vodId) void saveProgress(sourceKey, vodId, currentIndex, urlPos, snapshot().duration).catch(() => {});
+      if (vodId && !adult) void saveProgress(sourceKey, vodId, currentIndex, urlPos, snapshot().duration).catch(() => {});
       const sp = new URLSearchParams(searchParams.toString()); sp.delete('position'); sp.delete('duration');
       router.replace(`/watch?${sp.toString()}`, { scroll: false });
       return urlPos;
     }
-    if (!vodId) return 0;
+    if (!vodId || adult) return 0;
     // Fetch the shared resume point before a newly opened device chooses its start position.
     await syncUserData().catch(() => {});
     const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
     return entry?.position ?? 0;
   // snapshot 通过播放器 ref 读取，不影响恢复回调身份。
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, sourceKey, vodId, currentIndex, router]);
+  }, [searchParams, sourceKey, vodId, currentIndex, router, adult]);
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
-    if (!verified || !sourceKey || !currentUrl) return;
+    if (adult || !allowed || !sourceKey || !currentUrl) return;
     const openedAt = Date.now();
     const timer = setTimeout(() => {
       const playing = snapshot();
@@ -271,43 +299,43 @@ function WatchContent() {
     }, 2000);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [verified, sourceKey, vodId, currentIndex, videoTitle, currentUrl, currentEpisodeLabel, searchParams, detailQuery.data, videoKind]);
+  }, [allowed, adult, sourceKey, vodId, currentIndex, videoTitle, currentUrl, currentEpisodeLabel, searchParams, detailQuery.data, videoKind]);
 
   // 播放中与暂停时的进度落盘逻辑一致，共用同一回调
   const handleProgress = useCallback(
     (position: number, duration: number) => {
-      if (needsResolution && !currentUrl) return;
+      if (adult || needsResolution && !currentUrl) return;
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
         updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration, { episodeIndex: currentIndex, episodeLabel: currentEpisodeLabel, totalEpisodes: episodes.length }).catch(() => {});
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl, currentEpisodeLabel, episodes.length, needsResolution]
+    [sourceKey, vodId, currentIndex, currentUrl, currentEpisodeLabel, episodes.length, needsResolution, adult]
   );
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
   const autoNextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => registerUpdateSaver(async () => {
-    if (!verified || !sourceKey || !currentUrl) return;
+    if (!allowed || !sourceKey || !currentUrl) return;
     if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
     playerApiRef.current?.pause();
     const playing = snapshot();
-    if (playing.position < 1 || !playing.duration) return;
+    if (adult || playing.position < 1 || !playing.duration) return;
     if (vodId) await saveProgress(sourceKey, vodId, currentIndex, playing.position, playing.duration);
     await upsertHistory({ sourceKey, sourceUrl: source?.url, vodId: vodId || currentUrl, title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, kind: videoKind, typeName: detailQuery.data?.videoInfo.typeName, episodeLabel: currentEpisodeLabel, pic: detailQuery.data?.videoInfo.cover, episodeIndex: currentIndex, totalEpisodes: episodes.length, playbackPosition: playing.position, duration: playing.duration, timestamp: Date.now() });
   // snapshot reads the current player ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [verified, sourceKey, currentUrl, source?.url, vodId, videoTitle, searchParams, detailQuery.data, videoKind, currentEpisodeLabel, currentIndex, episodes.length]);
+  }), [allowed, adult, sourceKey, currentUrl, source?.url, vodId, videoTitle, searchParams, detailQuery.data, videoKind, currentEpisodeLabel, currentIndex, episodes.length]);
   useEffect(() => () => {
     if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
   }, []);
 
   const handleEnded = useCallback(() => {
-    if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    if (vodId && !adult) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, adult]);
 
   // 快捷键（Shift+I/O/S/E）记录片段：校验后写入
   const handleRecordSegment = useCallback(
@@ -365,13 +393,13 @@ function WatchContent() {
   const pickEpisode = (index: number) => { goEpisode(index); closePlayerPanels(); };
   const episodeList = <PlayerEpisodeList count={episodes.length} current={currentIndex} labels={detailQuery.data?.episodeLabels} reversed={reversed} onReverse={() => setReversed(value => !value)} onPick={pickEpisode} loading={detailQuery.isLoading} error={detailQuery.isError} />;
   const sourcePanel = switchOpen && <SwitchSourceModal
-    kind={knownMediaKind(videoKind)} embedded={!!overlayTarget} currentTitle={videoTitle} currentSourceKey={sourceKey} currentVodId={vodId}
+    kind={playbackKind} embedded={!!overlayTarget} currentTitle={videoTitle} currentSourceKey={sourceKey} currentVodId={vodId}
     currentIndex={currentIndex} currentYear={searchParams.get('year') || detailQuery.data?.videoInfo.year}
     episodeLabel={searchParams.get('episode') || detailQuery.data?.episodeLabels?.[currentIndex]}
     episodeCount={Number(searchParams.get('count')) || episodes.length}
     onSelect={(candidate, index) => {
       autoSource.cancel(); const saved = snapshot();
-      const sp = new URLSearchParams(buildWatchUrl({ sourceKey: candidate.source.key, vodId: candidate.result.vodId, index, title: videoTitle, sourceUrl: candidate.source.url, detail: candidate.source.detail, kind: videoKind }).split('?')[1]);
+      const sp = new URLSearchParams(buildWatchUrl({ sourceKey: candidate.source.key, vodId: candidate.result.vodId, index, title: videoTitle, sourceUrl: candidate.source.url, detail: candidate.source.detail, kind: adult ? 'adult' : videoKind }).split('?')[1]);
       sp.set('auto', '0');
       if (candidate.detail?.episodes[index]) sp.set('url', candidate.detail.episodes[index]);
       if (searchParams.get('context')) sp.set('context', searchParams.get('context')!);
@@ -406,6 +434,15 @@ function WatchContent() {
     );
   }
 
+  if ((adult && (!store.adultPageEnabled || !allowedSource)) || (source && !adult && !allowedSource)) {
+    return <div className="flex min-h-screen items-center justify-center px-4">
+      <div className="text-center">
+        <p className="mb-4 text-sm text-muted">{adult && !store.adultPageEnabled ? '成人分页已关闭' : '点播源不符合当前分类'}</p>
+        <Link href={adult && store.adultPageEnabled ? '/adult' : '/'} className="btn-primary">返回{adult && store.adultPageEnabled ? '成人' : '首页'}</Link>
+      </div>
+    </div>;
+  }
+
   if (!source) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
@@ -423,10 +460,10 @@ function WatchContent() {
   return (
     <div className="watch-page">
       <header className={desktopMedia ? 'watch-header mac-content-toolbar' : 'watch-header'}>
-        <div className="watch-navigation"><BackButton kind={videoKind} /><HomeButton /></div>
+        <div className="watch-navigation"><BackButton kind={adult ? 'adult' : videoKind} /><HomeButton /></div>
         <div className="watch-heading"><h1 title={videoTitle}>{videoTitle}</h1><div className="watch-subtitle"><strong>{currentEpisodeLabel || (episodes.length ? `第 ${currentIndex + 1} 集` : '正在准备播放')}</strong><span>{automatic ? '自动优选' : '手动选择'} · {qualityLabel(store.qualityMap[qualityKey(sourceKey, vodId)]?.height) || '画质检测中'} · {source.name}</span></div></div>
         <div className="watch-tools">
-          <FollowButton item={{ title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, cover: detailQuery.data?.videoInfo.cover, kind: videoKind }} availability={detailQuery.data ? availabilityFromDetail(detailQuery.data, { sourceKey, sourceName: source.name, sourceUrl: source.url, vodId, name: videoTitle, year: detailQuery.data.videoInfo.year }, videoKind) : undefined} />
+          {!adult && <FollowButton item={{ title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, cover: detailQuery.data?.videoInfo.cover, kind: videoKind }} availability={detailQuery.data ? availabilityFromDetail(detailQuery.data, { sourceKey, sourceName: source.name, sourceUrl: source.url, vodId, name: videoTitle, year: detailQuery.data.videoInfo.year }, videoKind) : undefined} />}
           <FollowNav />
           {desktopMedia && <details ref={moreRef} className="topbar-more watch-more" data-player-shortcut-guard>
             <summary aria-label="更多功能" data-tooltip="更多功能"><span aria-hidden>•••</span></summary>
@@ -445,12 +482,14 @@ function WatchContent() {
       <main className={`watch-workspace${sidebarVisible && !compact ? ' has-sidebar' : ''}`}>
         <section className="watch-viewing-area" aria-label="视频播放">
           <div className="watch-video-frame">
-            {currentReference && !playbackQuery.isError ? (
+            {currentReference && !playbackQuery.isError && (!hgReference || currentUrl) ? (
                 <PlayerShell
                   onAudioStatus={setAudioStatus}
                   onOverlayTarget={setOverlayTarget}
                   onExpandedChange={value => { setExpanded(value); setPlayerPanel(null); setSwitchOpen(false); setSkipPanelOpen(false); }}
                   playbackRate={playbackRate}
+                  initialMuted={adult && adultMuted}
+                  onMutedChange={adult ? setAdultMuted : undefined}
                   rateMenuOpen={playerPanel === 'rate'}
                   onOpenRate={() => { setSwitchOpen(false); setSkipPanelOpen(false); setPlayerPanel(previous => previous === 'rate' ? null : 'rate'); }}
                   onOpenEpisodes={openEpisodes}
@@ -459,6 +498,7 @@ function WatchContent() {
                   panelOpen={!!playerPanel || switchOpen || skipPanelOpen}
                   sourceKey={sourceKey}
                   url={playbackUrl(currentUrl)}
+                  // hg 的 CDN 鉴权在 auth_key 查询串里；浏览器再带 x-cdn-auth 会触发预检，CDN 对 OPTIONS 返回 403。
                   title={videoTitle}
                   adFilter={store.adFilter}
                   autoplayNext={store.autoplayNext}
@@ -470,7 +510,7 @@ function WatchContent() {
                   onRecordSegment={handleRecordSegment}
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
                   cacheIdentity={desktopMedia ? { sourceKey, vodId, title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, pic: detailQuery.data?.videoInfo.cover } : undefined}
-                  nextUrl={desktopMedia && currentIndex + 1 < episodes.length && !isAnimeEpisodeReference(episodes[currentIndex + 1]) ? playbackUrl(episodes[currentIndex + 1]) : undefined}
+                  nextUrl={desktopMedia && !hgReference && currentIndex + 1 < episodes.length && !isAnimeEpisodeReference(episodes[currentIndex + 1]) ? playbackUrl(episodes[currentIndex + 1]) : undefined}
                   nextEpisodeKey={desktopMedia && currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
                   getRestorePosition={getRestorePosition}
                   onTimeUpdate={handleProgress}
@@ -491,7 +531,7 @@ function WatchContent() {
                     });
                   }}
                 />
-            ) : <div className="watch-player-empty">{(detailQuery.isLoading || needsResolution && playbackQuery.isPending) ? <Spinner size="lg" /> : <p>{detailQuery.isError || playbackQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址'}</p>}<button type="button" className="btn-ghost" onClick={openSources}>选择播放源</button></div>}
+            ) : <div className="watch-player-empty">{(detailQuery.isLoading || (needsResolution && playbackQuery.isPending) || (hgReference && hgPlaybackQuery.isPending)) ? <Spinner size="lg" /> : <p>{detailQuery.isError || playbackQuery.isError || hgPlaybackQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址'}</p>}<button type="button" className="btn-ghost" onClick={openSources}>选择播放源</button></div>}
           </div>
           {autoSource.message && <p role="status" className="watch-source-status">{autoSource.message}</p>}
         </section>
@@ -502,14 +542,14 @@ function WatchContent() {
   );
 }
 
-function BackButton({ kind }: { kind: FollowKind }) {
+function BackButton({ kind }: { kind: FollowKind | 'adult' }) {
   const router = useRouter();
   const category = RECOMMEND_CATEGORIES.find((category) => category.id === kind);
-  const label = `返回${category?.label || '首页'}`;
+  const label = `返回${kind === 'adult' ? '成人' : category?.label || '首页'}`;
   return (
     <button
       className="p-2 -ml-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
-      onClick={() => router.replace(buildCatalogUrl(kind))}
+      onClick={() => router.replace(kind === 'adult' ? '/adult' : buildCatalogUrl(kind))}
       aria-label={label}
       data-tooltip={label}
       data-tooltip-align="start"

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { actorCredits, actorJson, resolveActor } from './actor-directory';
 import { creditedWork, mergeActorWork, sameActorWork, sourceActorWork, type ActorPerson, type ActorSearchPage, type ActorWork } from './actor-search-model';
 import { cmsRequestHeaders, parseSearchList } from './cms-parser';
-import { sourcesForKind } from './source-policy';
+import { sourceSupportsKind, sourcesForKind } from './source-policy';
 import type { SourceConfig } from './types';
 
 const TTL = 20 * 60 * 1000, MAX_WORKS = 400, MAX_ROUNDS = 150;
@@ -20,15 +20,18 @@ export function actorSourceConfigs(value: unknown): SourceConfig[] {
     if (!raw || typeof raw !== 'object') throw new Error('点播源参数无效');
     const source = raw as SourceConfig;
     if (typeof source.key !== 'string' || !source.key || source.key.length > 100 || typeof source.name !== 'string' || source.name.length > 200 || typeof source.url !== 'string' || source.url.length > 2048) throw new Error('点播源参数无效');
-    return { key: source.key, name: source.name, url: source.url, preferred: source.preferred === true, isAdult: source.isAdult === true, scope: source.scope === 'anime' ? 'anime' as const : undefined };
+    return { key: source.key, name: source.name, url: source.url, preferred: source.preferred === true, isAdult: source.isAdult === true,
+      scope: source.scope === 'anime' ? 'anime' as const : undefined,
+      adultCatalog: source.adultCatalog, adultOnly: source.adultOnly === true,
+      vodKinds: Array.isArray(source.vodKinds) ? source.vodKinds.filter(kind => kind === 'movie' || kind === 'tv' || kind === 'anime') : undefined };
   });
 }
 export async function beginActorSearch(query: string, configs: SourceConfig[], owner: string, signal: AbortSignal): Promise<ActorSearchPage> {
   const person = await resolveActor(query, signal);
   if (!person.value) return empty();
   const seen = new Set<string>();
-  const sources = sourcesForKind(configs, 'movie').filter(source => {
-    if (source.isAdult || seen.has(source.url)) return false;
+  const sources = sourcesForKind(configs).filter(source => {
+    if (source.isAdult || seen.has(source.url) || !(sourceSupportsKind(source, 'movie') || sourceSupportsKind(source, 'tv'))) return false;
     seen.add(source.url); return true;
   }).sort((a, b) => Number(b.preferred) - Number(a.preferred));
   for (const [id, session] of sessions) if (session.expires < Date.now() && !session.flight) sessions.delete(id);
@@ -122,7 +125,10 @@ async function loadPage(session: Session, external: AbortSignal): Promise<ActorS
     }
     const repeated = cursor.seen.has(data.signature);
     if (repeated && data.items.length) session.warnings.add(`「${cursor.source.name}」重复返回同一页，已停止重复加载。`);
-    else for (const item of data.items) add(sourceActorWork(item, session.person));
+    else for (const item of data.items) {
+      const work = sourceActorWork(item, session.person);
+      if (work && sourceSupportsKind(cursor.source, work.kind)) add(work);
+    }
     cursor.seen.add(data.signature); cursor.failures = 0;
     if (data.limited) session.limited = true;
     if (!repeated && data.more) { cursor.page++; session.sources.push(cursor); }

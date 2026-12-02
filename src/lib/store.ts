@@ -2,12 +2,14 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceCheckRecord, SourceSearchOutcome } from './types';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
 import { clearLiveProbeResultsDb, loadLiveProbeResults, saveLiveProbeResults } from './db';
 import { PERSIST_KEY, createThrottledStorage } from './persist-storage';
-import { newImportedSourceKey, sourcePreferenceKey, withSourcePreference } from './source-policy';
+import { newImportedSourceKey, sourceCheckFingerprint, sourceIdentity, sourcePreferenceKey, withSourcePreference } from './source-policy';
+import { BUILT_IN_VOD_TAGS, DEFAULT_VOD_SOURCE_BINDINGS, normalizeVodSourceBindings, vodTagOptions, withVodSourceBindings, type VodSourceBindings, type VodSourceTagId, type VodSourceTags } from './vod-source-tags';
+import { validateSourceUrl } from './utils';
 import { DEFAULT_AUDIO_NORMALIZATION, normalizeAudioSettings, type AudioNormalizationSettings } from './audio-normalization';
 
 /**
@@ -21,6 +23,7 @@ export interface AppSettings {
   /** 用户优先选源设置，按规范化 URL 保存；false 也须覆盖源的默认值。 */
   sourcePreferences: Record<string, boolean>;
   yellowFilter: boolean;
+  adultPageEnabled: boolean;
   adFilter: boolean;
   audioNormalization: AudioNormalizationSettings;
   doubanEnabled: boolean;
@@ -69,12 +72,17 @@ export interface SourceSubscription {
    * 不改动各源自身的勾选状态、也不删除已导入的数据，因此随时可无损恢复。
    */
   enabled?: boolean;
+  previousVod?: RemovedSourceSnapshot[];
+  excludedVodUrls?: string[];
+  local?: boolean;
+  disabledVodGroups?: string[];
 }
 
 /** 删除点播源后的撤销快照 */
 export interface RemovedSourceSnapshot {
   entry: SourceConfig;
   selected: boolean;
+  check?: SourceCheckRecord;
 }
 
 /** 删除直播源后的撤销快照 */
@@ -214,6 +222,12 @@ interface AppState extends AppSettings {
   liveProbeResults: Record<string, LiveProbeEntry>;
   /** 点播源健康度（随搜索滚动更新，跨会话持久化） */
   sourceHealth: Record<string, SourceHealthEntry>;
+  sourceChecks: Record<string, SourceCheckRecord>;
+  vodSourceTags: VodSourceTags;
+  vodSourceBindings: VodSourceBindings;
+  setVodSourceBindings: (bindings: VodSourceBindings) => void;
+  saveVodSourceTags: (updates: Record<string, VodSourceTagId[]>, newNames: string[]) => void;
+  recordSourceChecks: (results: Record<string, SourceCheckRecord>) => void;
   /** 画质缓存（按 `sourceKey:vodId`）：播放实测与搜索时懒探测共用一份 */
   qualityMap: Record<string, QualityEntry>;
   /** 已出现过的 env 预置订阅 URL（持久化：用户删除后不再被自动加回） */
@@ -222,21 +236,24 @@ interface AppState extends AppSettings {
   updateCustomApi: (key: string, patch: Partial<SourceConfig>) => void;
   /** 删除点播源；返回被删快照供撤销，key 不存在时返回 null */
   removeCustomApi: (key: string) => RemovedSourceSnapshot | null;
+  removeCustomApis: (keys: string[]) => number;
   /** 撤销删除；原 key 已被占用（如订阅重新同步占用）时放弃并返回 false */
   restoreCustomApi: (snapshot: RemovedSourceSnapshot) => boolean;
   toggleSourceSelected: (key: string) => void;
   setSourcePreferred: (key: string, preferred: boolean) => void;
   setSelectedKeys: (keys: string[]) => void;
   setEnvSources: (list: SourceConfig[]) => void;
-  addSubscription: (url: string, name?: string) => void;
+  addSubscription: (url: string, name?: string, local?: boolean) => void;
   removeSubscription: (url: string) => void;
   /** 整体启用/停用某个订阅（停用只影响搜索时是否采用，不动各源的勾选状态） */
   setSubscriptionEnabled: (url: string, enabled: boolean) => void;
+  setVodGroupEnabled: (url: string, group: string, enabled: boolean) => void;
   markSubscriptionSynced: (url: string, name?: string, counts?: SubscriptionSyncCounts) => void;
   /** 记录一次同步失败（保留该订阅与已导入的源，仅更新状态供列表展示） */
   markSubscriptionFailed: (url: string, error: string) => void;
   /** 用订阅内容整体替换该订阅名下的点播源，返回新增数量 */
-  applySubscriptionSources: (subUrl: string, list: (Omit<SourceConfig, 'key'> & { enabled?: boolean })[]) => number;
+  applySubscriptionSources: (subUrl: string, list: (Omit<SourceConfig, 'key'> & { enabled?: boolean })[], reviewed?: boolean) => number;
+  restorePreviousSubscriptionVod: (subUrl: string) => boolean;
   /** 用订阅内容整体替换该订阅名下的直播源，返回新增数量 */
   applySubscriptionLive: (subUrl: string, list: Omit<LiveSourceConfig, 'key'>[]) => number;
   setLiveEnvSources: (list: LiveSourceConfig[]) => void;
@@ -323,11 +340,16 @@ export const useAppStore = create<AppState>()(
       liveRecent: [],
       liveProbeResults: {},
       sourceHealth: {},
+      sourceChecks: {},
+      vodSourceTags: { names: [], assignments: {} },
+      vodSourceBindings: DEFAULT_VOD_SOURCE_BINDINGS,
+      setVodSourceBindings: (bindings) => set({ vodSourceBindings: normalizeVodSourceBindings(bindings, get().vodSourceTags.names) }),
       qualityMap: {},
       envSubsSeen: [],
       selectedKeys: [],
       sourcePreferences: {},
       yellowFilter: true,
+      adultPageEnabled: false,
       adFilter: true,
       audioNormalization: { ...DEFAULT_AUDIO_NORMALIZATION },
       doubanEnabled: true,
@@ -348,7 +370,7 @@ export const useAppStore = create<AppState>()(
         const list = get().customAPIs;
         const entry: SourceConfig = { ...api, key: api.key || nextCustomKey(list) };
         // 成人内容过滤开启时，成人源默认不勾选（用户可在关闭过滤后手动勾选）
-        const selectable = !(entry.isAdult && get().yellowFilter);
+        const selectable = !(entry.isAdult && get().yellowFilter && !get().adultPageEnabled);
         set({
           customAPIs: [...list, entry],
           selectedKeys: selectable ? [...get().selectedKeys, entry.key] : get().selectedKeys,
@@ -357,7 +379,7 @@ export const useAppStore = create<AppState>()(
 
       updateCustomApi: (key, patch) => {
         // 源被标记为成人内容且过滤开启时，同步取消勾选
-        const drop = patch.isAdult === true && get().yellowFilter;
+        const drop = patch.isAdult === true && get().yellowFilter && !get().adultPageEnabled;
         const previous = get().customAPIs.find((a) => a.key === key);
         const preferences = { ...get().sourcePreferences };
         if (previous && patch.url) {
@@ -382,9 +404,27 @@ export const useAppStore = create<AppState>()(
         return { entry, selected };
       },
 
+      removeCustomApis: (keys) => {
+        const state = get(), requested = new Set(keys);
+        const removed = state.customAPIs.filter(source => requested.has(source.key));
+        if (!removed.length) return 0;
+        const removedKeys = new Set(removed.map(source => source.key));
+        set({
+          customAPIs: state.customAPIs.filter(source => !removedKeys.has(source.key)),
+          selectedKeys: state.selectedKeys.filter(key => !removedKeys.has(key)),
+          subscriptions: state.subscriptions.map(sub => {
+            const prefix = subKeyPrefix(sub.url);
+            const excluded = removed.filter(source => keyBelongsToSubscription(source.key, prefix)).map(source => sourceIdentity(source.url));
+            return excluded.length ? { ...sub, excludedVodUrls: [...new Set([...(sub.excludedVodUrls ?? []), ...excluded])] } : sub;
+          }),
+        });
+        return removed.length;
+      },
+
       restoreCustomApi: ({ entry, selected }) => {
         // key 已被重新占用（如订阅重新同步生成了同 key 的源）时放弃撤销，避免出现重复条目
-        if (get().customAPIs.some((a) => a.key === entry.key)) return false;
+        if ([...get().customAPIs, ...get().envSources].some(source => source.key === entry.key ||
+          sourceIdentity(source.url) === sourceIdentity(entry.url))) return false;
         set({
           customAPIs: [...get().customAPIs, entry],
           selectedKeys: selected ? [...get().selectedKeys, entry.key] : get().selectedKeys,
@@ -400,7 +440,7 @@ export const useAppStore = create<AppState>()(
         }
         // 成人内容过滤开启时不允许勾选成人源
         const src = [...get().customAPIs, ...get().envSources].find((a) => a.key === key);
-        if (src?.isAdult && get().yellowFilter) return;
+        if (src?.isAdult && get().yellowFilter && !get().adultPageEnabled) return;
         set({ selectedKeys: [...cur, key] });
       },
 
@@ -418,7 +458,7 @@ export const useAppStore = create<AppState>()(
         // 成人内容过滤开启时，成人预置源不自动勾选
         const toSelect = freshKeys.filter((k) => {
           const src = list.find((s) => s.key === k);
-          return !src?.isAdult || !get().yellowFilter;
+          return !src?.isAdult || !get().yellowFilter || get().adultPageEnabled;
         });
         set({
           envSources: list,
@@ -427,29 +467,23 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      addSubscription: (url, name) => {
+      addSubscription: (url, name, local) => {
         if (get().subscriptions.some((s) => s.url === url)) return;
-        set({ subscriptions: [...get().subscriptions, { url, name }] });
+        set({ subscriptions: [...get().subscriptions, { url, name, ...(local ? { local } : {}) }] });
       },
 
       removeSubscription: (url) => {
         const prefix = subKeyPrefix(url);
         // 多归属：删除订阅只移除自己的引用；仍被其他订阅共享的直播源保留，
         // 仅当没有任何订阅再引用时才移除条目（连同启用状态与最近观看，收藏始终保留）
-        const removedLive = get().liveSubscriptions
-          .filter((s) => s.fromSubscriptions.includes(url))
-          .map((s) => {
-            const rest = s.fromSubscriptions.filter((u) => u !== url);
-            return { entry: s, orphan: rest.length === 0, rest };
-          });
-        const orphanUrls = new Set(removedLive.filter((r) => r.orphan).map((r) => r.entry.url));
+        const orphanUrls = new Set(get().liveSubscriptions
+          .filter(s => s.fromSubscriptions.length === 1 && s.fromSubscriptions[0] === url).map(s => s.url));
         set({
           subscriptions: get().subscriptions.filter((s) => s.url !== url),
           customAPIs: get().customAPIs.filter((a) => !keyBelongsToSubscription(a.key, prefix)),
           selectedKeys: get().selectedKeys.filter((k) => !keyBelongsToSubscription(k, prefix)),
-          liveSubscriptions: removedLive
-            .filter((r) => !r.orphan)
-            .map((r) => ({ ...r.entry, fromSubscriptions: r.rest })),
+          liveSubscriptions: get().liveSubscriptions.filter(s => !orphanUrls.has(s.url)).map(s => s.fromSubscriptions.includes(url)
+            ? { ...s, fromSubscriptions: s.fromSubscriptions.filter(u => u !== url) } : s),
           liveSelectedUrls: get().liveSelectedUrls.filter((u) => !orphanUrls.has(u)),
           // 收藏的频道是用户主动留下的，删除订阅时保留；其余残留状态一并清理
           liveRecent: get().liveRecent.filter((r) => !r.sourceUrl || !orphanUrls.has(r.sourceUrl)),
@@ -479,6 +513,15 @@ export const useAppStore = create<AppState>()(
         });
       },
 
+      setVodGroupEnabled: (url, group, enabled) => {
+        set(state => ({ subscriptions: state.subscriptions.map(sub => {
+          if (sub.url !== url) return sub;
+          const disabled = new Set(sub.disabledVodGroups ?? []);
+          if (enabled) disabled.delete(group); else disabled.add(group);
+          return { ...sub, disabledVodGroups: [...disabled] };
+        }) }));
+      },
+
       markSubscriptionFailed: (url, error) => {
         // 失败不清空已导入的源（旧数据保留），仅记录状态供列表展示
         set({
@@ -488,31 +531,73 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      applySubscriptionSources: (subUrl, list) => {
+      applySubscriptionSources: (subUrl, list, reviewed = false) => {
+        const state = get();
         const prefix = subKeyPrefix(subUrl);
+        const subscription = state.subscriptions.find(sub => sub.url === subUrl);
+        const excluded = new Set(subscription?.excludedVodUrls ?? []);
         // Manual sources and sources owned by other subscriptions keep their identity and opt-outs.
         const keptCustom = get().customAPIs.filter(source => !keyBelongsToSubscription(source.key, prefix));
-        const outsideUrls = new Set([...keptCustom, ...get().envSources].map(source => sourcePreferenceKey(source.url)));
+        const outsideUrls = new Set([...keptCustom, ...get().envSources].map(source => sourceIdentity(source.url)));
         const prevOwned = get().customAPIs.filter(source => keyBelongsToSubscription(source.key, prefix));
-        const previous = new Map(prevOwned.map(source => [sourcePreferenceKey(source.url), source]));
+        const previous = new Map(prevOwned.map(source => [sourceIdentity(source.url), source]));
         const occupied = new Set([...get().customAPIs, ...get().envSources].map(source => source.key));
         const seen = new Set<string>(), incoming: SourceConfig[] = [], toSelect: string[] = [];
         for (const source of list) {
-          const url = sourcePreferenceKey(source.url);
-          if (outsideUrls.has(url) || seen.has(url)) continue;
+          const url = sourceIdentity(source.url);
+          if (outsideUrls.has(url) || seen.has(url) || (!reviewed && excluded.has(url))) continue;
           seen.add(url);
           const old = previous.get(url);
           let key = old?.key;
           if (!key) { do { key = newImportedSourceKey(prefix); } while (occupied.has(key)); occupied.add(key); }
           const { enabled, ...config } = source;
-          incoming.push({ ...config, key });
-          if (old ? get().selectedKeys.includes(old.key) : enabled !== false && !(source.isAdult && get().yellowFilter)) toSelect.push(key);
+          incoming.push({ ...config, key, ...(old ? { preferred: old.preferred } : {}) });
+          if (!(source.isAdult && state.yellowFilter && !state.adultPageEnabled) && (old ? state.selectedKeys.includes(old.key) : enabled !== false)) toSelect.push(key);
         }
+        const changed = prevOwned.length !== incoming.length || incoming.some(source => {
+          const old = previous.get(sourceIdentity(source.url));
+          return !old || old.name !== source.name || old.detail !== source.detail || old.scope !== source.scope ||
+            old.isAdult !== source.isAdult || old.vodGroup !== source.vodGroup;
+        });
         set({
           customAPIs: [...keptCustom, ...incoming],
           selectedKeys: [...get().selectedKeys.filter((k) => !keyBelongsToSubscription(k, prefix)), ...toSelect],
+          ...(reviewed && subscription ? { subscriptions: state.subscriptions.map(sub => sub === subscription ? {
+            ...sub,
+            excludedVodUrls: (sub.excludedVodUrls ?? []).filter(url => !seen.has(url)),
+            previousVod: changed ? prevOwned.map(entry => ({ entry, selected: state.selectedKeys.includes(entry.key), check: state.sourceChecks[entry.key] })) : sub.previousVod,
+          } : sub) } : {}),
         });
         return incoming.length;
+      },
+
+      restorePreviousSubscriptionVod: (url) => {
+        const state = get(), subscription = state.subscriptions.find(sub => sub.url === url);
+        if (!subscription?.previousVod) return false;
+        const prefix = subKeyPrefix(url);
+        const outside = state.customAPIs.filter(source => !keyBelongsToSubscription(source.key, prefix));
+        const occupiedKeys = new Set([...outside, ...state.envSources].map(source => source.key));
+        const occupiedUrls = new Set([...outside, ...state.envSources].map(source => sourceIdentity(source.url)));
+        const current = new Map(state.customAPIs.filter(source => keyBelongsToSubscription(source.key, prefix)).map(source => [sourceIdentity(source.url), source]));
+        const excluded = new Set(subscription.excludedVodUrls ?? []);
+        const restored: SourceConfig[] = [], selected: string[] = [];
+        const checks = { ...state.sourceChecks };
+        for (const { entry, selected: wasSelected, check } of subscription.previousVod) {
+          const identity = sourceIdentity(entry.url), existing = current.get(identity);
+          if (excluded.has(identity) || occupiedUrls.has(identity) || occupiedKeys.has(entry.key)) continue;
+          restored.push(existing ? { ...entry, key: existing.key, preferred: existing.preferred } : entry);
+          if (!(entry.isAdult && state.yellowFilter && !state.adultPageEnabled) && (existing ? state.selectedKeys.includes(existing.key) : wasSelected)) selected.push(existing?.key ?? entry.key);
+          if (!existing && check?.fingerprint === sourceCheckFingerprint(entry)) checks[entry.key] = check;
+        }
+        set({
+          customAPIs: [...outside, ...restored],
+          selectedKeys: [...state.selectedKeys.filter(key => !keyBelongsToSubscription(key, prefix)), ...selected],
+          sourceChecks: checks,
+          subscriptions: state.subscriptions.map(sub => sub === subscription ? {
+            ...sub, previousVod: undefined, lastCounts: { vod: restored.length, live: sub.lastCounts?.live ?? 0 },
+          } : sub),
+        });
+        return true;
       },
 
       applySubscriptionLive: (subUrl, list) => {
@@ -689,6 +774,39 @@ export const useAppStore = create<AppState>()(
         clearLiveProbeResultsDb().catch(() => {});
       },
 
+      saveVodSourceTags: (updates, newNames) => {
+        const state = get();
+        const current = state.vodSourceTags;
+        const options = vodTagOptions([...current.names, ...newNames]);
+        const allowed = new Set(options.map(tag => tag.id));
+        const assignments = { ...current.assignments };
+        const additionalAssignments = { ...current.additionalAssignments };
+        const installed = new Set([...state.customAPIs, ...state.envSources].map(source => sourceIdentity(source.url)));
+        for (const [url, tags] of Object.entries(updates)) {
+          if (!installed.has(url)) continue;
+          const [first, ...additional] = [...new Set(tags.filter(tag => allowed.has(tag)))];
+          if (first) assignments[url] = first;
+          else delete assignments[url];
+          if (additional.length) additionalAssignments[url] = additional;
+          else delete additionalAssignments[url];
+        }
+        set({ vodSourceTags: { names: options.slice(BUILT_IN_VOD_TAGS.length).map(tag => tag.name), assignments, additionalAssignments } });
+      },
+
+      recordSourceChecks: (results) => {
+        const state = get();
+        const entries = [...state.customAPIs, ...state.envSources].flatMap(source => {
+          const fingerprint = sourceCheckFingerprint(source);
+          const previous = state.sourceChecks[source.key], current = results[source.key];
+          const prior = previous?.fingerprint === fingerprint ? previous : undefined;
+          const entry = current?.fingerprint === fingerprint && (!prior || current.checkedAt >= prior.checkedAt)
+            ? { ...current, categories: current.categories ?? prior?.categories, catalogSamples: current.catalogSamples ?? prior?.catalogSamples }
+            : prior;
+          return entry?.fingerprint === fingerprint ? [[source.key, entry] as const] : [];
+        });
+        set({ sourceChecks: Object.fromEntries(entries.sort((a, b) => b[1].checkedAt - a[1].checkedAt).slice(0, 500)) });
+      },
+
       recordSourceHealth: (outcomes) => {
         if (outcomes.length === 0) return [];
         const now = Date.now();
@@ -807,7 +925,7 @@ export const useAppStore = create<AppState>()(
         const touched = 'recommendSource' in patch;
         const imageTouched = 'imageProxyMode' in patch;
         // 打开成人内容过滤时，同步取消勾选所有成人源，避免两者并存
-        if (patch.yellowFilter === true) {
+        if (patch.yellowFilter === true && !(patch.adultPageEnabled ?? get().adultPageEnabled)) {
           const adultKeys = new Set(
             [...get().customAPIs, ...get().envSources]
               .filter((s) => s.isAdult)
@@ -842,7 +960,13 @@ export const useAppStore = create<AppState>()(
       // 此前未声明 version 的存量数据会被视为 v0 并走 migrate 补齐。
       version: 7,
       // New optional preferences do not rewrite old settings or rerun migrations.
-      merge: (persisted, current) => ({ ...current, ...(persisted as Partial<AppState>), audioNormalization: normalizeAudioSettings((persisted as Partial<AppState> | undefined)?.audioNormalization) }),
+      merge: (persisted, current) => {
+        const settings = persisted as Partial<AppState> | undefined;
+        const vodSourceTags = settings?.vodSourceTags ?? current.vodSourceTags;
+        return { ...current, ...settings, vodSourceTags,
+          vodSourceBindings: normalizeVodSourceBindings(settings?.vodSourceBindings, vodSourceTags.names),
+          audioNormalization: normalizeAudioSettings(settings?.audioNormalization) };
+      },
       migrate: (persisted, version) => {
         const state = { ...((persisted ?? {}) as Partial<AppState>) };
         if (!Array.isArray(state.liveRecent)) state.liveRecent = [];
@@ -914,9 +1038,13 @@ export const useAppStore = create<AppState>()(
         liveFavorites: s.liveFavorites,
         liveRecent: s.liveRecent,
         sourceHealth: s.sourceHealth,
+        sourceChecks: s.sourceChecks,
+        vodSourceTags: s.vodSourceTags,
+        vodSourceBindings: s.vodSourceBindings,
         qualityMap: s.qualityMap,
         envSubsSeen: s.envSubsSeen,
         yellowFilter: s.yellowFilter,
+        adultPageEnabled: s.adultPageEnabled,
         adFilter: s.adFilter,
         audioNormalization: s.audioNormalization,
         doubanEnabled: s.doubanEnabled,
@@ -961,23 +1089,31 @@ export async function hydrateLiveProbeResults(): Promise<void> {
   }
 }
 
+type VodSourceState = Pick<AppState, 'customAPIs' | 'envSources'> &
+  Partial<Pick<AppState, 'sourcePreferences' | 'sourceChecks' | 'vodSourceTags' | 'vodSourceBindings' | 'yellowFilter' | 'adultPageEnabled'>>;
+export type VodSourceSelectionState = VodSourceState &
+  Pick<AppState, 'selectedKeys' | 'subscriptions'> & Partial<Pick<AppState, 'sourceHealth'>>;
+
 /** 获取指定 key 的源配置；找不到时支持从 URL 参数兜底构造 */
 export function resolveSource(
-  store: Pick<AppState, 'customAPIs' | 'envSources'> & Partial<Pick<AppState, 'sourcePreferences'>>,
+  store: VodSourceState,
   key: string,
   fallback?: { url?: string; detail?: string; name?: string }
 ): SourceConfig | undefined {
-  const found = store.customAPIs.find((a) => a.key === key) ?? store.envSources.find((a) => a.key === key);
-  if (found) return withSourcePreference(found, store.sourcePreferences);
-  if (fallback?.url) {
-    return withSourcePreference({
-      key,
-      name: fallback.name || '自定义源',
-      url: fallback.url,
-      detail: fallback.detail,
-    }, store.sourcePreferences);
-  }
-  return undefined;
+  const installed = store.customAPIs.find(source => source.key === key) ?? store.envSources.find(source => source.key === key);
+  const found = installed ?? (fallback?.url ? { key, name: fallback.name || '自定义源', url: fallback.url, detail: fallback.detail } : undefined);
+  if (!found) return undefined;
+  const source = withSourcePreference(found, store.sourcePreferences);
+  return store.vodSourceBindings && store.vodSourceTags
+    ? withVodSourceBindings(source, store.vodSourceBindings, store.vodSourceTags, store.sourceChecks?.[key]) : source;
+}
+
+export function selectedVodSources(store: VodSourceSelectionState): SourceConfig[] {
+  return [...new Set(store.selectedKeys)].flatMap(key => {
+    if (isInDisabledSubscription(store, key) || (store.sourceHealth && isSourceDisabled({ sourceHealth: store.sourceHealth }, key))) return [];
+    const source = resolveSource(store, key);
+    return source && validateSourceUrl(source.url) && !(store.yellowFilter && source.isAdult && !store.adultPageEnabled) ? [source] : [];
+  });
 }
 
 /**
@@ -1025,10 +1161,13 @@ export function readQualities(pairs: Array<{ sourceKey: string; vodId: string }>
 }
 
 export function isInDisabledSubscription(
-  state: Pick<AppState, 'subscriptions'>,
+  state: Pick<AppState, 'subscriptions'> & Partial<Pick<AppState, 'customAPIs'>>,
   key: string
 ): boolean {
-  return state.subscriptions.some(
-    (s) => s.enabled === false && keyBelongsToSubscription(key, subKeyPrefix(s.url))
-  );
+  const subscription = state.subscriptions.find(sub => keyBelongsToSubscription(key, subKeyPrefix(sub.url)));
+  if (!subscription) return false;
+  if (subscription.enabled === false) return true;
+  if (!subscription.disabledVodGroups?.length || !state.customAPIs) return false;
+  const source = state.customAPIs.find(row => row.key === key);
+  return !!source && subscription.disabledVodGroups.includes(source.vodGroup ?? '');
 }

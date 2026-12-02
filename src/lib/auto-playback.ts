@@ -2,7 +2,7 @@ import { api } from './client-api';
 import { catalogYear, sameTitle, matchingCandidates } from './catalog';
 import { sourceSupportsKind, isAnimeEpisodeReference, type SourceMediaKind } from './source-policy';
 import { qualityKey } from './quality';
-import { isSourceDisabled, isInDisabledSubscription, resolveSource, useAppStore } from './store';
+import { resolveSource, selectedVodSources, useAppStore } from './store';
 import type { PlaybackProbe, SearchResultItem, SourceConfig, VideoDetail } from './types';
 import { isPreviewLabel } from './following';
 
@@ -77,7 +77,7 @@ export async function choosePlayback(items: SearchResultItem[], target: EpisodeT
     let backups = items.filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return !!source && source.preferred !== true && sourceSupportsKind(source, options.kind) && !options.exclude?.has(item.sourceKey) && !options.exclude?.has(keyOf(item)); });
     if (!backups.length) {
       const store = useAppStore.getState();
-      const sources = [...new Set(store.selectedKeys)].map(key => resolveSource(store, key)).filter((source): source is SourceConfig => !!source && source.preferred !== true && sourceSupportsKind(source, options.kind) && !isSourceDisabled(store, source.key) && !isInDisabledSubscription(store, source.key));
+      const sources = selectedVodSources(store).filter(source => source.preferred !== true && sourceSupportsKind(source, options.kind));
       if (sources.length) {
         const result = await api.search(items[0].name, sources, store.yellowFilter, { signal: options.signal, kind: options.kind, includeBackups: true });
         backups = matchingCandidates(result.list, items[0].name, options.year || items[0].year);

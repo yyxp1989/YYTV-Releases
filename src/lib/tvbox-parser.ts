@@ -6,7 +6,9 @@ import {
   normalizeUrl,
   optionalString,
   parseSourceListPayload,
+  sourceGroupLabel,
 } from './source-list';
+import { sourceIdentity } from './source-policy';
 
 /**
  * TVBOX 配置 JSON 的解析层：把 `sites` / `lives` 归一化为本站的 SourceListPayload，
@@ -51,6 +53,7 @@ const SKIPPED_SAMPLE_LIMIT = 3;
 
 const SKIP_REASON_LABELS: Record<SubscriptionSkipReason, string> = {
   spider: 'Spider 引擎',
+  hghubPlugin: 'HGhubX 插件',
   xml: 'XML 接口',
   unsearchable: '不支持搜索',
   nonM3uLive: '非 M3U 直播',
@@ -58,7 +61,7 @@ const SKIP_REASON_LABELS: Record<SubscriptionSkipReason, string> = {
 };
 
 /** 固定展示顺序，避免同类统计在不同配置下提示文案抖动 */
-const SKIP_REASON_ORDER: SubscriptionSkipReason[] = ['spider', 'xml', 'unsearchable', 'nonM3uLive', 'invalidUrl'];
+const SKIP_REASON_ORDER: SubscriptionSkipReason[] = ['spider', 'hghubPlugin', 'xml', 'unsearchable', 'nonM3uLive', 'invalidUrl'];
 
 interface SkipCounter {
   count: number;
@@ -205,26 +208,170 @@ export function isTvboxPayload(json: unknown): boolean {
   return Array.isArray(record.sites) || Array.isArray(record.lives);
 }
 
-/**
- * 解析订阅 JSON：自动识别格式（先判 TVBOX，后判 LibreTV-SourceList）。
- * 两者均不匹配时由 parseSourceListPayload 抛出格式错误。
- */
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function isHghubPlugin(node: Record<string, unknown>) {
+  const manifest = recordOf(node.manifest);
+  return !!manifest && typeof node.code === 'string' && (recordOf(manifest.runtime)?.kind === 'quickjs' ||
+    typeof manifest.id === 'string' && node.schemaVersion !== undefined);
+}
+
+function namedApiUrl(node: Record<string, unknown>) {
+  return optionalString(node.api) ?? optionalString(node.apiUrl);
+}
+
+const SOURCE_COLLECTIONS = ['sources', 'sites', 'api_site', 'vodSources'] as const;
+const hasSourceCollections = (node: Record<string, unknown>) =>
+  SOURCE_COLLECTIONS.some(key => Array.isArray(node[key]) || !!recordOf(node[key])) ||
+  Array.isArray(node.groups) || !!recordOf(node.groups) || Array.isArray(node.lives) || Array.isArray(node.liveSources);
+
+export class UnsupportedSourceFormatError extends Error {}
+
+const HG_PLUGIN_MESSAGE = '这是 HGhubX 视频源插件，请在 HGhub 的「视频源管理」中导入。';
+
+/** Static imports share the same limits, URL policy and duplicate checks as TVBox. */
 export function parseSubscriptionPayload(json: unknown): SourceListPayload {
+  const root = recordOf(json);
+  if (root && isHghubPlugin(root)) throw new UnsupportedSourceFormatError(HG_PLUGIN_MESSAGE);
+  const normalized = normalizeSourceCollections(json);
+  if (normalized) return parseTvboxPayload(normalized.payload, normalized.plugins);
   if (isTvboxPayload(json)) return parseTvboxPayload(json);
+  if (root && Array.isArray(root.urls) && root.urls.some(row => normalizeUrl(recordOf(row)?.url ?? row, false))) {
+    throw new UnsupportedSourceFormatError('这是 TVBox 多仓索引，请选择其中一条仓库地址导入。');
+  }
   return { ...parseSourceListPayload(json), stats: emptyStats('libretv') };
 }
 
+function looksLikeStaticSource(value: unknown): boolean {
+  const site = recordOf(value);
+  if (!site) return typeof value === 'string' && CMS_API_PATTERN.test(value);
+  const url = optionalString(site.url);
+  return !!namedApiUrl(site) || !!url && (CMS_API_PATTERN.test(url) || toNumber(site.type) === SITE_TYPE_JSON);
+}
+
+function normalizeSourceCollections(input: unknown) {
+  const root = recordOf(input);
+  const sites: Record<string, unknown>[] = [], lives: unknown[] = [];
+  const plugins: string[] = [];
+  let needsNormalization = false;
+  let title = optionalString(root?.name) ?? optionalString(root?.title);
+
+  const collect = (value: unknown, path: string[] = [], depth = 0, fallbackName?: string, typedCollection = false) => {
+    if (depth > 8) return;
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item, path, depth + 1, fallbackName, typedCollection);
+      return;
+    }
+    if (typeof value === 'string') {
+      if (typedCollection || fallbackName || CMS_API_PATTERN.test(value)) {
+        needsNormalization = true;
+        collect({ url: value }, path, depth, fallbackName, true);
+      }
+      return;
+    }
+    const node = recordOf(value);
+    if (!node) return;
+    if (isHghubPlugin(node)) {
+      needsNormalization = true;
+      plugins.push(optionalString(recordOf(node.manifest)?.name) ?? '视频源插件');
+      return;
+    }
+
+    if (hasSourceCollections(node)) {
+      const label = optionalString(node.name) || optionalString(node.title) || fallbackName;
+      const nested = depth > 0;
+      const groups = nested && label && path.at(-1) !== label ? [...path, label] : path;
+      const groupMap = recordOf(node.groups);
+      const groupList = Array.isArray(node.groups) ? node.groups : [];
+      const collections = SOURCE_COLLECTIONS.filter(key => Array.isArray(node[key]) || !!recordOf(node[key]));
+      needsNormalization ||= nested || !!groupMap || !!groupList.length || collections.length > 1 ||
+        (Array.isArray(node.lives) && Array.isArray(node.liveSources));
+      if (Array.isArray(node.lives)) lives.push(...node.lives);
+      if (Array.isArray(node.liveSources)) lives.push(...node.liveSources.map(value => {
+        const entry = recordOf(value);
+        return entry && { ...entry, type: 0 };
+      }));
+      for (const key of collections) {
+        const collection = node[key];
+        const forcedType = key !== 'sites';
+        if (Array.isArray(collection)) {
+          needsNormalization ||= key === 'api_site' || key === 'vodSources';
+          for (const item of collection) collect(item, groups, depth + 1, undefined, forcedType);
+        } else {
+          const entries = recordOf(collection);
+          if (!entries) continue;
+          needsNormalization = true;
+          for (const [name, item] of Object.entries(entries)) collect(item, groups, depth + 1, name, true);
+        }
+      }
+      for (const item of groupList) collect(item, groups, depth + 1);
+      for (const [name, item] of Object.entries(groupMap ?? {})) {
+        const group = recordOf(item);
+        if (group && hasSourceCollections(group)) collect(item, groups, depth + 1, name);
+        else if (group && !looksLikeStaticSource(group) && !optionalString(group.url) && !isHghubPlugin(group)) {
+          const entries = Object.entries(group).filter(([, site]) => looksLikeStaticSource(site));
+          if (entries.length) for (const [key, site] of entries) collect(site, [...groups, name], depth + 1, key, true);
+        } else collect(item, [...groups, name], depth + 1, undefined, true);
+      }
+      return;
+    }
+
+    const explicitApi = namedApiUrl(node), url = optionalString(node.url);
+    const api = explicitApi ?? url;
+    const name = optionalString(node.name) ?? optionalString(node.title) ?? fallbackName;
+    if (!api) {
+      if (depth > 0) sites.push({ name });
+      return;
+    }
+    if (depth === 0 && !looksLikeStaticSource(node)) return;
+    const group = path.length ? path.join(' / ').slice(0, 160) : sourceGroupLabel(node);
+    needsNormalization ||= depth === 0 || (!node.api && !!node.apiUrl) || (!node.api && !!url && !typedCollection) ||
+      (!!explicitApi && typedCollection && !url) || !!node.detailUrl || !!fallbackName;
+    sites.push({ ...node, api, detail: node.detail ?? node.detailUrl,
+      type: node.type ?? (typedCollection || fallbackName || depth === 0 || url ? SITE_TYPE_JSON : undefined),
+      name, ...(group ? { vodGroup: group } : {}) });
+  };
+
+  if (Array.isArray(input)) {
+    for (const item of input) collect(item, [], 1, undefined, true);
+  } else if (root) {
+    if (hasSourceCollections(root) || looksLikeStaticSource(root)) collect(root);
+    else {
+      const wrapped = recordOf(root.data);
+      const wrappedList = Array.isArray(root.data) && root.data.some(item => {
+        const source = recordOf(item);
+        return looksLikeStaticSource(item) || !!source && isHghubPlugin(source);
+      });
+      if (wrappedList || (wrapped && (hasSourceCollections(wrapped) || isHghubPlugin(wrapped) || looksLikeStaticSource(wrapped)))) {
+        needsNormalization = true;
+        title ??= optionalString(wrapped?.name) ?? optionalString(wrapped?.title);
+        if (Array.isArray(root.data)) collect(root.data, [], 0, undefined, true);
+        else collect(wrapped);
+      } else {
+        const candidates = Object.entries(root).filter(([, value]) => looksLikeStaticSource(value));
+        for (const [name, site] of candidates) collect(site, [], 1, name, true);
+      }
+    }
+  }
+  if (!needsNormalization) return null;
+  return { payload: { name: title, sites, lives }, plugins };
+}
+
 /** 解析 TVBOX 配置：sites / lives → 本站点播源与直播源，附带跳过与截断统计 */
-export function parseTvboxPayload(json: unknown): SourceListPayload {
+export function parseTvboxPayload(json: unknown, plugins: string[] = []): SourceListPayload {
   const record = (json ?? {}) as Record<string, unknown>;
   const rawSites = Array.isArray(record.sites) ? record.sites : [];
   const rawLives = Array.isArray(record.lives) ? record.lives : [];
   const skipped: SkipCounter = { count: 0, byReason: {}, samples: [] };
 
+  for (const plugin of plugins) markSkipped(skipped, 'hghubPlugin', plugin);
   const vod = collectVodSources(rawSites, skipped);
   const live = collectLiveSources(rawLives, skipped);
 
   if (vod.sources.length === 0 && live.liveSources.length === 0) {
+    if (plugins.length && skipped.count === plugins.length) throw new UnsupportedSourceFormatError(HG_PLUGIN_MESSAGE);
     throw new Error(
       skipped.count > 0
         ? `配置中没有可直接导入的源：已跳过 ${skipped.count} 个条目（${describeReasons(skipped.byReason)}）`
@@ -243,6 +390,7 @@ export function parseTvboxPayload(json: unknown): SourceListPayload {
       skippedSamples: skipped.samples.length > 0 ? skipped.samples : undefined,
       truncated: vod.truncated + live.truncated,
     },
+    ...(vod.duplicates ? { duplicates: vod.duplicates } : {}),
   };
 }
 
@@ -289,6 +437,7 @@ function collectVodSources(rawSites: unknown[], skipped: SkipCounter) {
   const seen = new Set<string>();
   const sources: SourceListPayload['sources'] = [];
   let truncated = 0;
+  let duplicates = 0;
 
   for (const raw of rawSites) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
@@ -330,16 +479,21 @@ function collectVodSources(rawSites: unknown[], skipped: SkipCounter) {
       markSkipped(skipped, 'invalidUrl', name);
       continue;
     }
-    if (seen.has(url)) continue; // 重复条目静默跳过，与 LibreTV 订阅语义一致
+    const identity = sourceIdentity(url);
+    if (seen.has(identity)) { duplicates++; continue; }
     if (sources.length >= MAX_VOD_SOURCES) {
       truncated += 1;
       continue;
     }
-    seen.add(url);
-    sources.push({ name: name || hostnameOf(url), url });
+    seen.add(identity);
+    const vodGroup = sourceGroupLabel(site);
+    const detail = optionalString(site.detail);
+    sources.push({ name: name || hostnameOf(url), url, ...(detail && { detail }), ...(vodGroup && { vodGroup }),
+      ...(site.scope === 'anime' && { scope: 'anime' }), ...(typeof site.isAdult === 'boolean' && { isAdult: site.isAdult }),
+      ...(typeof site.enabled === 'boolean' && { enabled: site.enabled }), ...(typeof site.preferred === 'boolean' && { preferred: site.preferred }) });
   }
 
-  return { sources, truncated };
+  return { sources, truncated, duplicates };
 }
 
 /** 收集直播源：只接受 M3U 播放列表 */

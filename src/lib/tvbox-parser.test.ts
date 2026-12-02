@@ -176,6 +176,29 @@ describe('parseTvboxPayload', () => {
 });
 
 describe('parseSubscriptionPayload', () => {
+  it('preserves named sections from mixed nested lists and keeps each canonical address in its first group', () => {
+    const result = parseSubscriptionPayload({ name: '整合包', groups: [
+      { name: '家庭片库', sources: [{ name: '源 A', url: 'https://ABC.example:443/api/?region=west#display', enabled: false }] },
+      { name: '剧集合集', sites: [{ name: '重复 A', api: 'https://abc.example/api?region=west', type: 1 },
+        { name: '源 B', api: 'https://b.example/api', type: 1, preferred: true }] },
+      { name: '其他片库', api_site: { c: { api: 'https://c.example/api' } } },
+    ] });
+    expect(result.name).toBe('整合包');
+    expect(result.duplicates).toBe(1);
+    expect(result.sources.map(({ name, vodGroup, enabled, preferred }) => ({ name, vodGroup, enabled, preferred }))).toEqual([
+      { name: '源 A', vodGroup: '家庭片库', enabled: false, preferred: undefined },
+      { name: '源 B', vodGroup: '剧集合集', enabled: undefined, preferred: true },
+      { name: 'c', vodGroup: '其他片库', enabled: undefined, preferred: undefined },
+    ]);
+    expect(parseSubscriptionPayload({ sources: result.sources }).sources.map(row => row.vodGroup)).toEqual(['家庭片库', '剧集合集', '其他片库']);
+  });
+
+  it('accepts direct named group maps and row-level labels', () => {
+    const result = parseSubscriptionPayload({ groups: { '命名分组': [{ url: 'https://a.example/api' }] },
+      sources: [{ url: 'https://b.example/api', group: '行上分组' }] });
+    expect(result.sources.map(source => source.vodGroup)).toEqual(['行上分组', '命名分组']);
+  });
+
   it('TVBOX 配置走 TVBOX 分支', () => {
     const result = parseSubscriptionPayload({
       sites: [{ name: '正版源', type: 1, api: 'https://a.example.com/api.php/provide/vod' }],
@@ -204,6 +227,55 @@ describe('parseSubscriptionPayload', () => {
     const result = parseSubscriptionPayload([{ url: 'https://a.example.com/api.php/provide/vod' }]);
     expect(result.sources).toHaveLength(1);
     expect(result.stats?.format).toBe('libretv');
+  });
+
+  it('unwraps data and accepts named maps, direct API aliases and grouped single records', () => {
+    const result = parseSubscriptionPayload({ name: '外部整合', data: {
+      sources: { '按名称配置': 'https://first.example/api', '重复配置': { api: 'https://FIRST.example/api/#alias' } },
+      groups: {
+        '电影站': { A: { apiUrl: 'https://film.example/custom-api', detailUrl: 'https://film.example/details', preferred: true } },
+        '剧集站': { url: 'https://tv.example/custom-api', enabled: false },
+      },
+    } });
+    expect(result.name).toBe('外部整合');
+    expect(result.sources).toMatchObject([
+      { name: '按名称配置', url: 'https://first.example/api' },
+      { name: 'A', vodGroup: '电影站', url: 'https://film.example/custom-api', detail: 'https://film.example/details', preferred: true },
+      { vodGroup: '剧集站', url: 'https://tv.example/custom-api', enabled: false },
+    ]);
+    expect(result.duplicates).toBe(1);
+  });
+
+  it('accepts standalone API entries, plain api dictionaries and wrapped arrays of explicit sources', () => {
+    expect(parseSubscriptionPayload({ name: '单源', api: 'https://single.example/api' }).sources)
+      .toMatchObject([{ name: '单源', url: 'https://single.example/api' }]);
+    expect(parseSubscriptionPayload({ 昵称: 'https://map.example/api.php/provide/vod',
+      手选: { api: 'https://manual.example/data' }, metadata: { url: 'https://example.org/page' } }).sources)
+      .toMatchObject([{ name: '昵称' }, { name: '手选' }]);
+    expect(parseSubscriptionPayload({ data: [{ name: '数据源', apiUrl: 'https://data.example/shows' }] }).sources)
+      .toMatchObject([{ name: '数据源' }]);
+    expect(() => parseSubscriptionPayload({ data: [{ name: '片目', url: 'https://media.example/movie.mp4' }] })).toThrow(/格式不正确/);
+  });
+
+  it('merges legacy and TVBox lists in the same file before address deduplication', () => {
+    const result = parseSubscriptionPayload({
+      sources: [{ name: '先出现', url: 'https://shared.example/api' }],
+      sites: [vodSite('https://shared.example/api/#view'), vodSite('https://other.example/api')],
+      liveSources: [{ url: 'https://live.example/list.m3u' }],
+    });
+    expect(result.duplicates).toBe(1);
+    expect(result.sources.map(row => row.name)).toEqual(['先出现', '站点 https://other.example/api']);
+    expect(result.liveSources).toHaveLength(1);
+  });
+
+  it('identifies executable packages, skips them in mixed lists and recognizes repository indexes', () => {
+    const plugin = { schemaVersion: 1, manifest: { id: 'demo.source', name: '测试插件', runtime: { kind: 'quickjs' } },
+      code: 'throw new Error("must never run")', updateUrls: ['https://plugin.example/hg.json'] };
+    expect(() => parseSubscriptionPayload(plugin)).toThrow(/HGhubX 视频源插件/);
+    expect(() => parseSubscriptionPayload({ sources: [plugin] })).toThrow(/HGhubX 视频源插件/);
+    expect(parseSubscriptionPayload({ sources: [plugin, { name: '直连', api: 'https://safe.example/api' }] }))
+      .toMatchObject({ sources: [{ name: '直连' }], stats: { skippedByReason: { hghubPlugin: 1 } } });
+    expect(() => parseSubscriptionPayload({ urls: [{ name: '仓库', url: 'https://index.example/list.json' }] })).toThrow(/TVBox 多仓索引/);
   });
 
   it('两种格式都不匹配时抛格式错误', () => {

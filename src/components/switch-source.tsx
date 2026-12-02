@@ -3,13 +3,14 @@ import { lockBodyScroll } from '@/lib/body-scroll-lock';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { sourceSupportsKind, type SourceMediaKind } from '@/lib/source-policy';
+import { sourcesForKind, type SourceMediaKind } from '@/lib/source-policy';
 import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem, VideoDetail, PlaybackProbe } from '@/lib/types';
 import { matchingCandidates } from '@/lib/catalog';
 import { comparePlayback, matchEpisode } from '@/lib/auto-playback';
 import { buildWatchUrl, cn } from '@/lib/utils';
-import { useAppStore, resolveSource } from '@/lib/store';
+import { useAppStore } from '@/lib/store';
+import { useVodSources } from './use-vod-sources';
 import { qualityKey, qualityLabel } from '@/lib/quality';
 import { useToast } from './toast';
 import { Icon } from './icon';
@@ -39,12 +40,12 @@ export interface SourceCandidate {
 /** 候选条目的稳定标识：选中态必须绑它，绑数组下标会在测速结果重排后指错源 */
 const candidateKey = (c: SourceCandidate) => `${c.source.key}_${c.result.vodId}`;
 
-async function measureCandidate(candidate: SourceCandidate, target: { index: number; label?: string; count?: number }, signal: AbortSignal): Promise<SourceCandidate> {
+async function measureCandidate(candidate: SourceCandidate, target: { index: number; label?: string; count?: number }, signal: AbortSignal, kind?: SourceMediaKind): Promise<SourceCandidate> {
   try {
-    const detail = await api.detail(candidate.result.vodId, candidate.source, signal);
+    const detail = await api.detail(candidate.result.vodId, candidate.source, signal, kind);
     const index = matchEpisode({ ...target, count: target.count || detail.episodes.length }, detail);
     if (index === undefined) return { ...candidate, detail, media: undefined, episodes: detail.episodes.length, ok: false, error: '没有匹配的当前集' };
-    const resolved = await api.resolvePlayback(detail.episodes[index], signal, candidate.source.scope === 'anime' || candidate.result.typeName === '动漫' ? 'anime' : undefined);
+    const resolved = await api.resolvePlayback(detail.episodes[index], signal, kind ?? (candidate.source.scope === 'anime' || candidate.result.typeName === '动漫' ? 'anime' : undefined));
     const media = await api.playbackProbe(resolved, signal);
     return { ...candidate, detail, episodes: detail.episodes.length, media, ok: media.playable, ms: media.latencyMs, error: media.error };
   } catch (error) { return { ...candidate, media: undefined, ok: false, error: error instanceof Error ? error.message : '视频连接失败' }; }
@@ -94,18 +95,8 @@ export function SwitchSourceModal({
   // 打开时把焦点移入弹窗、Tab 圈闭在弹窗内、关闭后归还焦点
   useFocusTrap(true, panelRef);
 
-  const { selectedKeys, customAPIs, envSources, sourcePreferences } = store;
-  const sources = useMemo(() => {
-    // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索/测速与 React key 撞车
-    const seen = new Set<string>();
-    return selectedKeys
-      .map((key) => resolveSource({ customAPIs, envSources, sourcePreferences }, key))
-      .filter((s): s is SourceConfig => {
-        if (!s || seen.has(s.key) || !sourceSupportsKind(s, kind)) return false;
-        seen.add(s.key);
-        return true;
-      });
-  }, [selectedKeys, customAPIs, envSources, sourcePreferences, kind]);
+  const enabledSources = useVodSources(true);
+  const sources = useMemo(() => sourcesForKind(enabledSources, kind), [enabledSources, kind]);
 
   useEffect(() => {
     // 弹窗打开期间锁定背景滚动；Esc 关闭（与其它弹窗一致）
@@ -153,7 +144,7 @@ export function SwitchSourceModal({
         await Promise.all(Array.from({ length: Math.min(3, matched.length) }, async () => {
           while (cursor < matched.length && !controller.signal.aborted) {
             const index = cursor++;
-            measured[index] = await measureCandidate(matched[index], { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal);
+            measured[index] = await measureCandidate(matched[index], { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind);
           }
         }));
         if (cancelled) return;
@@ -178,7 +169,7 @@ export function SwitchSourceModal({
       retestAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTitle, currentYear, currentIndex, episodeLabel, episodeCount, store.yellowFilter]);
+  }, [currentTitle, currentYear, currentIndex, episodeLabel, episodeCount, store.yellowFilter, sources, kind]);
 
   const { qualities, probing, progress, probe, retry } = useQualityProbe(sources);
 
@@ -248,7 +239,7 @@ export function SwitchSourceModal({
     const controller = new AbortController();
     retestAbortRef.current = controller;
     try {
-      const measured = await measureCandidate(c, { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal);
+      const measured = await measureCandidate(c, { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind);
       if (controller.signal.aborted) return;
       setCandidates((prev) => prev.map((x) => candidateKey(x) === key ? measured : x));
       if (measured.media?.height) useAppStore.getState().setQuality({ [qualityKey(c.source.key, c.result.vodId)]: { height: measured.media.height, from: 'probe', timestamp: Date.now() } });

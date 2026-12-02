@@ -9,6 +9,7 @@ declare global {
   interface Window {
     libreTVDesktop?: {
       platform: 'macos-arm64';
+      pasteSourceInput(): Promise<boolean>;
       hongguoOpen(bounds: HongguoBounds): Promise<void>;
       hongguoBounds(bounds: HongguoBounds): Promise<void>;
       shortDramaLogin(input: HongguoBridge['login-qr'][0]): Promise<HongguoBridge['login-qr'][1]>;

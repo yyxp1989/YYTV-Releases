@@ -2,30 +2,22 @@
 import { HghubVisibilitySetting } from './hghub-visibility';
 import { HttpCachePanel } from './http-cache-panel';
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
 import { Icon, type IconName } from './icon';
 import { LiveSourceManager } from './live-source-manager';
 import {
-  HealthBadge,
-  SearchInput,
   SectionTitle,
   SelectRow,
-  TestBadge,
   ToggleRow,
-  Switch,
-  useSourceTests,
-  type TestState,
 } from './settings-shared';
-import { EmptyState, Spinner } from './states';
-import { useSourceProbe } from './use-source-probe';
-import { allLiveSources, isSourceDisabled, keyBelongsToSubscription, resolveSource, subKeyPrefix, useAppStore } from '@/lib/store';
-import { isAnimeOnlySource, sourceSupportsKind, sourcesForKind, withSourcePreference } from '@/lib/source-policy';
-import type { SourceConfig, SourceListPayload } from '@/lib/types';
-import { planSourceImport, SOURCE_IMPORT_MAX_BYTES } from '@/lib/source-import';
+import { VodSourcesPanel } from './vod-sources-panel';
+import { allLiveSources, isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
+import { withSourcePreference } from '@/lib/source-policy';
+import type { SourceConfig } from '@/lib/types';
 import { useToast } from './toast';
-import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/utils';
+import { hostnameOf, validateSourceUrl } from '@/lib/utils';
 import { exportConfig, importConfig } from '@/lib/db';
 import { configBackupSummaryItems } from '@/lib/config-backup';
 import { saveBeforeUpdate } from '@/lib/app-update';
@@ -34,8 +26,6 @@ import { ProfileCleanupPanel } from './profile-cleanup-panel';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from './auth';
 import { api } from '@/lib/client-api';
-import { applySourceSubscription, syncSourceSubscription } from '@/lib/subscription-sync';
-import { describeParseStats } from '@/lib/tvbox-parser';
 import { BookSourcesPanel } from './books/book-sources';
 
 /**
@@ -46,7 +36,7 @@ import { BookSourcesPanel } from './books/book-sources';
  */
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'books' | 'playback' | 'image' | 'home' | 'io';
+type SecondaryTab = 'vod' | 'live' | 'share' | 'books' | 'playback' | 'image' | 'home' | 'io';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '源管理', icon: 'link' },
@@ -58,8 +48,8 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
   sources: [
     { id: 'vod', label: '点播源' },
     { id: 'live', label: '直播源' },
-    { id: 'subs', label: '数据源订阅' },
     { id: 'books', label: '书源' },
+    { id: 'share', label: '导出与分享' },
   ],
   prefs: [
     { id: 'playback', label: '播放与过滤' },
@@ -88,7 +78,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       if (!raw) return;
       const saved = JSON.parse(raw) as {
         primary?: PrimaryTab;
-        secondary?: Partial<Record<PrimaryTab, SecondaryTab>>;
+        secondary?: Partial<Record<PrimaryTab, SecondaryTab | 'subs'>>;
       };
       // 旧版把「数据源订阅」放在「数据」下，现已迁至「源管理」：自动重定向到新位置
       const migratedSubs = saved.secondary?.data === 'subs';
@@ -96,10 +86,10 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       if (targetPrimary && SECONDARY_TABS[targetPrimary]) setPrimary(targetPrimary);
       setSecondary((prev) => {
         const next = { ...prev };
-        if (migratedSubs) next.sources = 'subs';
+        if (migratedSubs || saved.secondary?.sources === 'subs') next.sources = 'vod';
         for (const key of Object.keys(SECONDARY_TABS) as PrimaryTab[]) {
           const v = saved.secondary?.[key];
-          if (v && SECONDARY_TABS[key].some((t) => t.id === v)) next[key] = v;
+          if (v && v !== 'subs' && SECONDARY_TABS[key].some((t) => t.id === v)) next[key] = v;
         }
         return next;
       });
@@ -145,12 +135,12 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       }
     >
       <div role="tabpanel" id={panelId} aria-labelledby={SECONDARY_TABS[primary].length > 1 ? `${tabsId}-secondary-${current}` : `${tabsId}-primary-${primary}`}>
-      {current === 'vod' && <VodSourcesPanel />}
+      {current === 'vod' && open && <VodSourcesPanel />}
       {current === 'live' && <LiveSourceManager />}
       {current === 'playback' && <PlaybackPanel />}
       {current === 'image' && <ImagePanel />}
       {current === 'home' && <HomePanel />}
-      {current === 'subs' && <SourceSubscriptions />}
+      {current === 'share' && <SourceSharing />}
       {current === 'books' && <BookSourcesPanel />}
       {current === 'io' && <div className="settings-data-sections"><ProfileLocationPanel /><ProfileCleanupPanel /><HttpCachePanel /><ConfigIoPanel /></div>}
       </div>
@@ -209,409 +199,6 @@ function TabRow<T extends string>({
         );
       })}
     </div>
-  );
-}
-
-// —— 点播源面板 ——
-
-type VodFilter = 'all' | 'enabled' | 'disabled' | 'sub' | 'manual';
-
-// 与直播源面板保持同一组筛选项与顺序：先状态（已启用 / 已停用），后来源（来自订阅 / 手动添加）
-const VOD_FILTERS: { id: VodFilter; label: string }[] = [
-  { id: 'all', label: '全部' },
-  { id: 'enabled', label: '已启用' },
-  { id: 'disabled', label: '已停用' },
-  { id: 'sub', label: '来自订阅' },
-  { id: 'manual', label: '手动添加' },
-];
-
-function SourceFileImportButton() {
-  const input = useRef<HTMLInputElement>(null);
-  const store = useAppStore();
-  const { toast } = useToast();
-  const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<{ name: string; payload: SourceListPayload } | null>(null);
-  const plan = pending ? planSourceImport(store, pending.payload) : null;
-  const readFile = async (file: File) => {
-    if (file.size > SOURCE_IMPORT_MAX_BYTES) { toast('源 JSON 文件不能超过 2 MB', 'warning'); return; }
-    setBusy(true);
-    try { setPending({ name: file.name, payload: await api.parseSourceFile(await file.text()) }); }
-    catch (error) { toast(error instanceof Error ? error.message : '源文件读取失败', 'error'); }
-    finally { setBusy(false); }
-  };
-  const confirm = () => {
-    if (!pending) return;
-    const result = planSourceImport(useAppStore.getState(), pending.payload);
-    useAppStore.setState(result.patch);
-    toast(`已添加 ${result.vodCount} 个点播源、${result.liveCount} 个直播源，重复 ${result.duplicates} 个保留原设置`, 'success');
-    setPending(null);
-  };
-  return <>
-    <button type="button" className="btn-ghost btn-sm border-accent/60 text-accent whitespace-nowrap" disabled={busy} onClick={() => input.current?.click()}>
-      <Icon name="download" className="w-3.5 h-3.5" />{busy ? '读取中…' : '导入 JSON'}
-    </button>
-    <input ref={input} type="file" accept=".json,application/json" className="hidden" aria-label="导入源 JSON 文件" disabled={busy}
-      onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void readFile(file); }} />
-    <ConfirmDialog open={pending !== null} title="合并导入数据源？" confirmLabel="确认导入" onConfirm={confirm} onCancel={() => setPending(null)} message={
-      <div className="text-sm leading-relaxed"><p>{pending?.name}</p><ul className="list-disc pl-5 my-3 space-y-1">
-        <li>新增点播源：{plan?.vodCount || 0} 个；直播源：{plan?.liveCount || 0} 个。</li>
-        <li>与现有配置重复：{plan?.duplicates || 0} 个，保留现有启停状态和优先级。</li>
-        <li>只合并源配置，关注列表、观看历史和进度保持不变。</li>
-      </ul>{pending && describeParseStats(pending.payload.stats) && <p>{describeParseStats(pending.payload.stats)}</p>}</div>
-    } />
-  </>;
-}
-
-function VodSourcesPanel() {
-  const store = useAppStore();
-  const { toast } = useToast();
-  const [editing, setEditing] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<VodFilter>('all');
-  const [sourceGroup, setSourceGroup] = useState<'movie' | 'anime'>('movie');
-  const { tests, runTest } = useSourceTests();
-  const { progress, probe, cancel, isProbing } = useSourceProbe();
-
-  const envKeys = useMemo(() => new Set(store.envSources.map((s) => s.key)), [store.envSources]);
-  const all = useMemo(() => [...store.envSources, ...store.customAPIs].map(source => withSourcePreference(source, store.sourcePreferences)), [store.envSources, store.customAPIs, store.sourcePreferences]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return sourcesForKind(all, sourceGroup).filter((s) => {
-      const fromSub = s.key.startsWith('sub_');
-      // 已启用 = 勾选中且当前未被自动停用（即真正在参与搜索的源）
-      if (filter === 'enabled' && !(store.selectedKeys.includes(s.key) && !isSourceDisabled(store, s.key))) return false;
-      if (filter === 'disabled' && !isSourceDisabled(store, s.key)) return false;
-      if (filter === 'sub' && !fromSub) return false;
-      // 手动添加 = 既非订阅导入、也非内置源
-      if (filter === 'manual' && (fromSub || envKeys.has(s.key))) return false;
-      if (!q) return true;
-      return s.name.toLowerCase().includes(q) || s.url.toLowerCase().includes(q);
-    });
-  }, [all, query, filter, store, envKeys, sourceGroup]);
-
-  const visibleKeys = filtered.map((s) => s.key);
-  const allSelected = visibleKeys.length > 0 && visibleKeys.every((k) => store.selectedKeys.includes(k));
-
-  const toggleAll = () => {
-    if (allSelected) {
-      store.setSelectedKeys(store.selectedKeys.filter((k) => !visibleKeys.includes(k)));
-      return;
-    }
-    // 成人过滤开启时成人源不可勾选，与行内复选框保持一致
-    const eligible = filtered.filter((s) => !(s.isAdult && store.yellowFilter)).map((s) => s.key);
-    const skipped = filtered.length - eligible.length;
-    store.setSelectedKeys([...new Set([...store.selectedKeys, ...eligible])]);
-    if (skipped > 0) toast(`已启用 ${eligible.length} 个；${skipped} 个成人源因过滤开启被跳过`, 'info');
-  };
-
-  const runAll = async () => {
-    if (isProbing) {
-      cancel();
-      return;
-    }
-    const result = await probe(filtered.map((s) => ({ key: s.key, url: s.url })));
-    if (!result) return; // 被取消则无汇总
-    toast(`测活完成：${result.ok}/${result.total} 个可用`, result.ok === result.total ? 'success' : 'info');
-  };
-
-  /** 一键恢复被自动停用的源（仅「已停用」筛选下提供） */
-  const restoreAll = () => {
-    const keys = filtered.filter((s) => isSourceDisabled(store, s.key)).map((s) => s.key);
-    if (keys.length === 0) return;
-    keys.forEach((k) => useAppStore.getState().clearSourceHealth(k));
-    toast(`已恢复 ${keys.length} 个源`, 'success');
-  };
-
-  const empty = store.envSources.length === 0 && store.customAPIs.length === 0;
-
-  return (
-    <section>
-      <SectionTitle
-        title="点播源"
-        hint={empty ? undefined : `共 ${all.filter(s => sourceSupportsKind(s, sourceGroup)).length} 个 · 已启用 ${all.filter(s => sourceSupportsKind(s, sourceGroup) && store.selectedKeys.includes(s.key)).length}`}
-        extra={
-          <div className="settings-actions">
-          <SourceFileImportButton />
-          <button className="btn-primary btn-sm" onClick={() => setEditing('__new__')}>
-            <Icon name="plus" className="w-3.5 h-3.5" />
-            添加 API
-          </button>
-          </div>
-        }
-      />
-
-      {store.legacySourceRecoveryUnavailable && <p role="status" className="mb-4 rounded-lg border border-line p-3 text-sm leading-relaxed text-muted">
-        检测到旧版源选择记录，但未找到可恢复的旧版源文件。请点击“导入 JSON”添加以前保存的源列表；关注和观看进度仍保留。
-      </p>}
-
-      <div className="source-group-tabs" role="tablist" aria-label="视频源分组">
-        {[{ id: 'movie' as const, label: '电影和剧集' }, { id: 'anime' as const, label: '动漫' }].map(group => <button key={group.id} type="button" role="tab" aria-selected={sourceGroup === group.id} onClick={() => { setSourceGroup(group.id); setEditing(null); }} className={sourceGroup === group.id ? 'is-active' : ''}>{group.label}</button>)}
-      </div>
-      <p className="mb-3 text-sm leading-relaxed text-muted">开启“优先”后，先查询和播放已启用的优先源，无结果或播放失败时再尝试其他源；同一优先级按画质和速度选择。{sourceGroup === 'anime' ? '综合源的启用和优先设置与影视组共享。' : '动漫专用源仅用于动漫。'}</p>
-      <SourceForm
-        defaultScope={sourceGroup === 'anime' ? 'anime' : undefined}
-        visible={editing === '__new__'}
-        onCancel={() => setEditing(null)}
-        onSubmit={(data) => {
-          store.addCustomApi(data);
-          setEditing(null);
-        }}
-      />
-
-      {empty && editing !== '__new__' ? (
-        <EmptyState
-          icon="link"
-          title="还没有添加任何点播源"
-          description="点击上方“导入 JSON”添加外部源文件，或手动添加 Apple CMS 采集站 API"
-          action={
-            <button className="btn-primary btn-sm" onClick={() => setEditing('__new__')}>
-              添加第一个点播源
-            </button>
-          }
-        />
-      ) : (
-        <>
-          <div className="space-y-2 mb-3">
-            <SearchInput value={query} onChange={setQuery} placeholder="搜索名称或地址" />
-            <div className="flex flex-wrap items-center gap-1">
-              {VOD_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  className={cn(
-                    'chip',
-                    filter === f.id ? 'bg-accent/10 text-accent font-medium' : 'text-muted hover:text-content hover:bg-hover'
-                  )}
-                  onClick={() => setFilter(f.id)}
-                  aria-pressed={filter === f.id}
-                >
-                  {f.label}
-                </button>
-              ))}
-              <span className="ml-auto text-[11px] text-faint">显示 {filtered.length} 个</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button className="btn-ghost btn-sm" onClick={toggleAll} disabled={filtered.length === 0}>
-                {allSelected ? '全部停用' : '全部启用'}
-              </button>
-              <button
-                className="btn-ghost btn-sm"
-                onClick={runAll}
-                disabled={filtered.length === 0}
-              >
-                {isProbing ? '取消测活' : '批量测活'}
-              </button>
-              {/* 查看「已停用」时提供一键恢复，省去逐个点击 */}
-              {filter === 'disabled' && (
-                <button className="btn-ghost btn-sm" onClick={restoreAll} disabled={filtered.length === 0}>
-                  全部恢复
-                </button>
-              )}
-            </div>
-            {progress && (
-              <div className="flex items-center gap-2 text-[11px] text-muted">
-                <div className="flex-1 h-1.5 bg-chip rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-accent transition-[width] duration-200"
-                    style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }}
-                  />
-                </div>
-                <span className="tabular-nums shrink-0">
-                  {progress.done}/{progress.total} · 可用 {progress.ok}
-                  {formatEta(progress.done, progress.total, progress.startedAt)}
-                </span>
-                <button className="btn-ghost btn-sm shrink-0" onClick={cancel}>
-                  取消
-                </button>
-              </div>
-            )}
-          </div>
-
-          {filtered.length === 0 ? (
-            <EmptyState variant="plain" title="没有符合条件的源" />
-          ) : (
-            <ul className="space-y-2">
-              {filtered.map((source) => (
-                <VodSourceRow
-                  key={source.key}
-                  api={source}
-                  isEnv={envKeys.has(source.key)}
-                  editing={editing === source.key}
-                  onEdit={setEditing}
-                  onCancelEdit={() => setEditing(null)}
-                  onUpdate={(data) => {
-                    store.updateCustomApi(source.key, data);
-                    setEditing(null);
-                  }}
-                  testState={tests[source.key]}
-                  onTest={() =>
-                    runTest(source.key, async () => {
-                      const r = await api.testSource(source.url);
-                      // 手动测试也写入健康度，与搜索 / 批量测活共用同一份模型（不再存在两套健康度）
-                      useAppStore.getState().recordSourceHealth([
-                        { sourceKey: source.key, ok: r.ok, ms: r.ms, error: r.error, list: [] },
-                      ]);
-                      return r;
-                    })
-                  }
-                />
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
-
-function formatEta(done: number, total: number, startedAt: number): string {
-  if (done <= 0 || done >= total) return '';
-  const elapsed = Date.now() - startedAt;
-  const remainSec = Math.max(0, Math.round((elapsed / done) * (total - done) / 1000));
-  return remainSec > 0 ? ` · 约 ${remainSec}s` : '';
-}
-
-/** 单条点播源行：勾选 / 名称标签 / 健康度 / 探活 / 编辑删除（订阅源与预置源按来源限制操作） */
-function VodSourceRow({
-  api,
-  isEnv,
-  editing,
-  onEdit,
-  onCancelEdit,
-  onUpdate,
-  testState,
-  onTest,
-}: {
-  api: SourceConfig;
-  isEnv: boolean;
-  editing: boolean;
-  onEdit: (key: string) => void;
-  onCancelEdit: () => void;
-  onUpdate: (data: { name: string; url: string; detail?: string; isAdult?: boolean }) => void;
-  testState?: TestState;
-  onTest: () => void;
-}) {
-  const selected = useAppStore((s) => s.selectedKeys.includes(api.key));
-  const yellowFilter = useAppStore((s) => s.yellowFilter);
-  const toast = useToast().toast;
-  const fromSubscription = api.key.startsWith('sub_');
-  const adultBlocked = !!api.isAdult && yellowFilter;
-
-  const remove = () => {
-    const snapshot = useAppStore.getState().removeCustomApi(api.key);
-    if (!snapshot) return;
-    // 轻操作：不做确认弹窗，给 6 秒撤销窗口
-    toast(`已移除「${api.name}」`, 'info', {
-      action: {
-        label: '撤销',
-        onClick: () => {
-          const ok = useAppStore.getState().restoreCustomApi(snapshot);
-          toast(ok ? '已恢复' : '恢复失败：该源位置已被重新占用', ok ? 'success' : 'warning');
-        },
-      },
-    });
-  };
-
-  if (editing) {
-    return (
-      <li className="bg-card rounded-lg p-3">
-        <SourceForm visible initial={api} onCancel={onCancelEdit} onSubmit={onUpdate} />
-      </li>
-    );
-  }
-
-  return (
-    <li
-      className={cn(
-        'bg-card rounded-lg p-3 transition-colors hover:bg-hover/50',
-        // 未勾选 = 不参与搜索：整行淡显，长列表里才能一眼扫出哪些没启用
-        !selected && 'opacity-70'
-      )}
-    >
-      <div className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          className="h-4 w-4 accent-accent shrink-0"
-          checked={selected}
-          onChange={() => useAppStore.getState().toggleSourceSelected(api.key)}
-          disabled={adultBlocked}
-          title={adultBlocked ? '成人内容过滤开启中，需先关闭过滤才能启用此源' : undefined}
-          aria-label={`选择 ${api.name}`}
-        />
-        <div className="flex-1 min-w-0">
-          <div className="text-sm font-medium text-content truncate">
-            {api.name}
-            {isAnimeOnlySource(api) && <span className="ml-1.5 text-xs text-accent">动漫专用</span>}
-            {api.isAdult && <span className="text-pink-400 text-xs ml-1">(18+)</span>}
-            {fromSubscription && (
-              <span
-                className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent align-middle"
-                title="来自数据源订阅，重新同步时此源的名称/地址会以订阅内容为准"
-              >
-                订阅
-              </span>
-            )}
-          </div>
-          <div className="text-xs text-faint truncate">{api.url}</div>
-        </div>
-        <button
-          type="button"
-          className={cn('shrink-0 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors', api.preferred === true ? 'border-accent bg-accent/10 text-accent' : 'border-line text-muted hover:border-accent hover:text-accent')}
-          aria-label={`优先使用 ${api.name}`}
-          aria-pressed={api.preferred === true}
-          title={api.preferred === true ? '已设为优先，点击取消；仅已启用的源生效' : '优先查询和播放此源；仅已启用的源生效'}
-          onClick={() => useAppStore.getState().setSourcePreferred(api.key, api.preferred !== true)}
-        >优先</button>
-        <HealthBadge sourceKey={api.key} />
-        <TestBadge
-          state={testState}
-          onTest={onTest}
-          title="测试可用性（搜索耗时与结果量）"
-          badgeWhenOk={({ ms }) => `✓ ${ms}ms`}
-        />
-        {!isEnv &&
-          (fromSubscription ? (
-            // 订阅源由远端列表管理：编辑会被下次同步覆盖、删除会复活，故置为禁用态并说明去处
-            <>
-              <button
-                className="rounded-md p-2 text-muted/30 cursor-not-allowed shrink-0"
-                disabled
-                aria-label="订阅源不可单独编辑"
-                title="该源来自订阅，修改会在下次同步时被覆盖；请修改远端订阅后重新同步"
-              >
-                <Icon name="edit" className="w-4 h-4" />
-              </button>
-              <button
-                className="rounded-md p-2 text-muted/30 cursor-not-allowed shrink-0"
-                disabled
-                aria-label="订阅源不可单独删除"
-                title="该源来自订阅，单独删除会在下次同步时恢复；请到「数据源订阅」删除整个订阅"
-              >
-                <Icon name="trash" className="w-4 h-4" />
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                className="rounded-md p-2 text-muted transition-colors hover:bg-hover hover:text-accent shrink-0"
-                onClick={() => onEdit(api.key)}
-                aria-label="编辑"
-                title="编辑"
-              >
-                <Icon name="edit" className="w-4 h-4" />
-              </button>
-              <button
-                className="rounded-md p-2 text-muted transition-colors hover:bg-hover hover:text-danger shrink-0"
-                onClick={remove}
-                aria-label="删除"
-                title="移除（可在提示中撤销）"
-              >
-                <Icon name="trash" className="w-4 h-4" />
-              </button>
-            </>
-          ))}
-      </div>
-    </li>
   );
 }
 
@@ -746,6 +333,8 @@ function HomePanel() {
           checked={store.doubanEnabled}
           onChange={(v) => store.updateSettings({ doubanEnabled: v })}
         />
+        <ToggleRow label="显示成人分页" checked={store.adultPageEnabled}
+          onChange={adultPageEnabled => store.updateSettings({ adultPageEnabled })} />
         <HghubVisibilitySetting />
         <p className="text-xs text-faint">首页按电影、剧集、动漫聚合影视榜单、豆瓣与 Bangumi，可筛选来源、年份、地区、题材和独立评分，自动记住各分类的筛选。</p>
       </div>
@@ -755,62 +344,9 @@ function HomePanel() {
 
 // —— 数据面板 ——
 
-/**
- * 数据源订阅 / 分享：
- * - 订阅：填入远程订阅地址（LibreTV-SourceList JSON 或 TVBOX 配置 JSON，由服务端自动识别），
- *   一次拉取点播源与直播源，可随时重新同步；
- * - 分享：把当前点播源 + 直播源导出为同格式 JSON 文件，托管到任意位置即可被他人订阅。
- */
-function SourceSubscriptions() {
+function SourceSharing() {
   const store = useAppStore();
   const { toast } = useToast();
-  const [subUrl, setSubUrl] = useState('');
-  const [fileBusy, setFileBusy] = useState(false);
-  const [sourceFile, setSourceFile] = useState<{ name: string; payload: SourceListPayload; url?: string } | null>(null);
-  const importPlan = sourceFile ? planSourceImport(store, sourceFile.payload) : null;
-  const confirmSourceFile = () => {
-    if (!sourceFile) return;
-    const plan = planSourceImport(useAppStore.getState(), sourceFile.payload);
-    if (sourceFile.url) applySourceSubscription(sourceFile.url, sourceFile.payload);
-    else useAppStore.setState(plan.patch);
-    toast(`已添加 ${plan.vodCount} 个点播源、${plan.liveCount} 个直播源，重复 ${plan.duplicates} 个保留原设置`, 'success');
-    setSourceFile(null); setSubUrl('');
-  };
-  // 每个订阅独立的同步状态，允许多个订阅并行同步（此前单值状态会串台）
-  const [syncing, setSyncing] = useState<Set<string>>(new Set());
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-
-  const sync = async (url: string) => {
-    setSyncing((prev) => new Set(prev).add(url));
-    try {
-      const { vodCount, liveCount, stats } = await syncSourceSubscription(url);
-      // 如实说明跳过/截断情况，避免用户疑惑「配置里站点很多，为何只导入了个位数」
-      const detail = describeParseStats(stats, { includeSamples: false });
-      const formatLabel = stats?.format === 'tvbox' ? '（TVBOX 配置）' : '';
-      toast(`已同步 ${vodCount} 个点播源、${liveCount} 个直播源${formatLabel}${detail ? `；${detail}` : ''}`, 'success');
-      setSubUrl('');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '订阅同步失败', 'error');
-    } finally {
-      setSyncing((prev) => {
-        const next = new Set(prev);
-        next.delete(url);
-        return next;
-      });
-    }
-  };
-
-  const addAndSync = async () => {
-    const url = subUrl.trim();
-    if (!validateSourceUrl(url)) {
-      toast('订阅地址需以 http:// 或 https:// 开头', 'warning');
-      return;
-    }
-    setFileBusy(true);
-    try { const payload = await api.fetchSourceList(url); setSourceFile({ name: payload.name || url, payload, url }); }
-    catch (error) { toast(error instanceof Error ? error.message : '订阅读取失败', 'error'); }
-    finally { setFileBusy(false); }
-  };
 
   // 发布状态：进行中 + 上一次的发布结果（链接、粘贴板来源与条数）
   const [publishing, setPublishing] = useState(false);
@@ -829,7 +365,7 @@ function SourceSubscriptions() {
     const seen = new Set<string>();
     const sources = store.selectedKeys
       .map((key) => resolveSource(store, key))
-      .filter((s): s is SourceConfig => !!s && validateSourceUrl(s.url) && !isSourceDisabled(store, s.key))
+      .filter((s): s is SourceConfig => !!s && validateSourceUrl(s.url) && !isSourceDisabled(store, s.key) && !isInDisabledSubscription(store, s.key))
       .filter((s) => {
         const key = s.url.replace(/\/+$/, '');
         if (seen.has(key)) return false;
@@ -882,7 +418,7 @@ function SourceSubscriptions() {
         seen.add(u);
         return true;
       })
-      .map(({ key, name, url, detail, isAdult, scope, preferred }) => ({ name, url, detail, isAdult, scope, preferred, enabled: store.selectedKeys.includes(key) }));
+      .map(({ key, name, url, detail, isAdult, scope, preferred, vodGroup }) => ({ name, url, detail, isAdult, scope, preferred, vodGroup, enabled: store.selectedKeys.includes(key) }));
 
     // 直播源：预置 + 手动 + 订阅导入，按 URL 去重
     const liveSeen = new Set<string>();
@@ -905,21 +441,12 @@ function SourceSubscriptions() {
     toast(`已导出 ${sources.length} 个点播源、${liveSources.length} 个直播源，托管后即可被他人订阅`, 'success');
   };
 
-  const deleteImpact = (url: string) => {
-    const prefix = subKeyPrefix(url);
-    return {
-      vod: store.customAPIs.filter((a) => keyBelongsToSubscription(a.key, prefix)).length,
-      live: store.liveSubscriptions.filter((s) => s.fromSubscriptions.includes(url)).length,
-    };
-  };
-
   return (
     <section>
       <SectionTitle
-        title="数据源订阅 / 分享"
+        title="导出与分享"
         extra={
           <div className="settings-actions">
-            <SourceFileImportButton />
             <button
               className="btn-ghost btn-sm"
               onClick={exportSources}
@@ -942,15 +469,6 @@ function SourceSubscriptions() {
         }
       />
 
-      <ConfirmDialog open={sourceFile !== null} title="合并导入数据源？" confirmLabel="确认导入"
-        onConfirm={confirmSourceFile} onCancel={() => setSourceFile(null)} message={
-        <div className="text-sm leading-relaxed"><p>{sourceFile?.name}</p><ul className="list-disc pl-5 my-3 space-y-1">
-          <li>新增点播源：{importPlan?.vodCount || 0} 个；直播源：{importPlan?.liveCount || 0} 个。</li>
-          <li>与现有配置重复：{importPlan?.duplicates || 0} 个，保留现有启停状态和优先级。</li>
-          <li>只合并源配置，关注列表、观看历史和进度保持不变。</li>
-        </ul>{sourceFile && describeParseStats(sourceFile.payload.stats) && <p>{describeParseStats(sourceFile.payload.stats)}</p>}</div>
-      } />
-
       {/* 发布结果：链接公开可读、粘贴板也可能随时清理，这些风险直接写在这里而不是只在 toast 里闪一下 */}
       {published && (
         <div className="mb-3 rounded-lg border border-line bg-chip/60 p-2.5">
@@ -965,15 +483,6 @@ function SourceSubscriptions() {
             <button className="btn-ghost btn-sm shrink-0" onClick={copyPublished}>
               复制
             </button>
-            <button
-              className="btn-ghost btn-sm shrink-0"
-              onClick={() => {
-                setSubUrl(published.url);
-                void sync(published.url);
-              }}
-            >
-              直接订阅
-            </button>
           </div>
           <p className="mt-1.5 text-[11px] text-faint leading-relaxed">
             已发布到 {published.provider}（{published.sources} 个点播源、{published.liveSources} 个直播源）。
@@ -982,139 +491,6 @@ function SourceSubscriptions() {
         </div>
       )}
 
-      <div className="flex gap-2 mb-2">
-        <input
-          className="input flex-1 min-w-0"
-          placeholder="订阅地址（LibreTV 源列表或 TVBOX 配置的 JSON URL）"
-          value={subUrl}
-          onChange={(e) => setSubUrl(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') addAndSync();
-          }}
-        />
-        <button
-          className="btn-primary btn-sm shrink-0"
-          disabled={!subUrl.trim() || syncing.size > 0 || fileBusy}
-          onClick={() => void addAndSync()}
-        >
-          {fileBusy ? '读取中…' : syncing.size > 0 ? '同步中…' : '订阅'}
-        </button>
-      </div>
-      {store.subscriptions.length === 0 ? (
-        <p className="text-xs text-faint">
-          一份订阅可同时下发点播源与直播源，支持 LibreTV 源列表与 TVBOX 配置（仅导入可直接使用的接口，Spider 类站点自动跳过）；
-          「导出数据源」生成的 JSON 托管到任意 URL 即可分享给他人订阅。
-        </p>
-      ) : (
-        <ul className="space-y-2">
-          {store.subscriptions.map((sub) => {
-            const vodCount = store.customAPIs.filter((a) => keyBelongsToSubscription(a.key, subKeyPrefix(sub.url))).length;
-            const liveCount = store.liveSubscriptions.filter((s) => s.fromSubscriptions.includes(sub.url)).length;
-            const isSyncing = syncing.has(sub.url);
-            return (
-              <li
-                key={sub.url}
-                className={cn(
-                  'bg-card rounded-lg p-3 transition-colors hover:bg-hover/50',
-                  // 与源列表的「未勾选」用同一套停用观感：淡显 + 徽章说明
-                  sub.enabled === false && 'opacity-70'
-                )}
-              >
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium text-content truncate">{sub.name || hostnameOf(sub.url)}</div>
-                    <div className="text-xs text-faint truncate">
-                      {sub.url}
-                      {sub.lastSync && ` · 同步于 ${formatRelativeTime(sub.lastSync)}`}
-                    </div>
-                    <div className="mt-1 flex items-center gap-1 flex-wrap">
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent">点播 {vodCount}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent">直播 {liveCount}</span>
-                      {sub.enabled === false && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning/15 text-warning">已停用</span>
-                      )}
-                      {sub.lastStatus === 'error' ? (
-                        <span
-                          className="text-[10px] px-1.5 py-0.5 rounded bg-danger/15 text-danger"
-                          title={sub.lastError}
-                        >
-                          上次同步失败
-                        </span>
-                      ) : sub.lastStatus === 'ok' && sub.lastCounts ? (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-success/15 text-success">
-                          上次导入 {sub.lastCounts.vod} 点播 / {sub.lastCounts.live} 直播
-                        </span>
-                      ) : null}
-                    </div>
-                    {sub.lastStatus === 'error' && sub.lastError && (
-                      <p className="text-[11px] text-danger mt-1 break-all">{sub.lastError}</p>
-                    )}
-                  </div>
-                  <Switch
-                    checked={sub.enabled !== false}
-                    onChange={(v) => store.setSubscriptionEnabled(sub.url, v)}
-                    label={sub.enabled === false ? '启用该订阅' : '停用该订阅'}
-                    title={
-                      sub.enabled === false
-                        ? '当前已停用（其源不参与搜索），点击启用'
-                        : '停用后该订阅下的源暂不参与搜索；已导入的数据与各源勾选状态都保留'
-                    }
-                  />
-                  <button
-                    className="rounded-md p-2 shrink-0 text-muted transition-colors hover:bg-hover hover:text-accent disabled:opacity-40"
-                    disabled={isSyncing}
-                    onClick={() => sync(sub.url)}
-                    aria-label="重新同步"
-                    title="重新同步（以远端列表为准，整体替换该订阅名下的点播源与直播源）"
-                  >
-                    {isSyncing ? (
-                      <Spinner size="sm" />
-                    ) : (
-                      <Icon name="refresh" className="w-4 h-4" />
-                    )}
-                  </button>
-                  <button
-                    className="rounded-md p-2 shrink-0 text-muted transition-colors hover:bg-hover hover:text-danger"
-                    onClick={() => setPendingDelete(sub.url)}
-                    aria-label="删除订阅"
-                    title="删除订阅及其导入的点播源与直播源（保留收藏的频道）"
-                  >
-                    <Icon name="trash" className="w-4 h-4" />
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {/* 重操作：删除订阅会级联移除其导入的源，先确认并说明影响面 */}
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        danger
-        title="删除该订阅？"
-        message={
-          pendingDelete
-            ? (() => {
-                const impact = deleteImpact(pendingDelete);
-                const parts: string[] = [];
-                if (impact.vod > 0) parts.push(`${impact.vod} 个点播源`);
-                if (impact.live > 0) parts.push(`${impact.live} 个直播源`);
-                return parts.length > 0
-                  ? `将同时删除该订阅导入的 ${parts.join(' 与 ')}；你收藏的频道会保留。`
-                  : '该订阅当前未导入任何源，删除后不影响其他数据。';
-              })()
-            : undefined
-        }
-        confirmLabel="删除订阅"
-        onCancel={() => setPendingDelete(null)}
-        onConfirm={() => {
-          const url = pendingDelete;
-          if (url) useAppStore.getState().removeSubscription(url);
-          setPendingDelete(null);
-          toast('订阅已删除', 'success');
-        }}
-      />
     </section>
   );
 }
@@ -1215,96 +591,5 @@ function ConfigIoPanel() {
         onConfirm={confirmImport}
       />
     </section>
-  );
-}
-
-function SourceForm({
-  visible,
-  initial,
-  defaultScope,
-  onCancel,
-  onSubmit,
-}: {
-  visible: boolean;
-  defaultScope?: 'anime';
-  initial?: SourceConfig;
-  onCancel: () => void;
-  onSubmit: (data: { name: string; url: string; detail?: string; isAdult?: boolean; scope?: 'anime' }) => void;
-}) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const [url, setUrl] = useState(initial?.url ?? '');
-  const [detail, setDetail] = useState(initial?.detail ?? '');
-  const [isAdult, setIsAdult] = useState(initial?.isAdult ?? false);
-  const [animeOnly, setAnimeOnly] = useState(initial ? isAnimeOnlySource(initial) : defaultScope === 'anime');
-  const { toast } = useToast();
-
-  useEffect(() => {
-    if (visible) {
-      setName(initial?.name ?? '');
-      setUrl(initial?.url ?? '');
-      setDetail(initial?.detail ?? '');
-      setIsAdult(initial?.isAdult ?? false);
-      setAnimeOnly(initial ? isAnimeOnlySource(initial) : defaultScope === 'anime');
-    }
-  }, [visible, initial, defaultScope]);
-
-  if (!visible) return null;
-
-  const submit = () => {
-    const n = name.trim();
-    const u = url.trim().replace(/\/+$/, '');
-    if (!n || !u) {
-      toast('请输入 API 名称和链接', 'warning');
-      return;
-    }
-    if (!validateSourceUrl(u)) {
-      toast('API 链接需以 http:// 或 https:// 开头', 'warning');
-      return;
-    }
-    onSubmit({ name: n, url: u, detail: detail.trim() || undefined, isAdult, scope: animeOnly ? 'anime' : undefined });
-  };
-
-  return (
-    <div className="space-y-2 border border-line rounded-lg p-3 bg-chip mb-2">
-    <input
-      className="input w-full"
-      aria-label="点播源名称"
-      placeholder="名称"
-      value={name}
-      onChange={(e) => setName(e.target.value)}
-    />
-    <input
-      className="input w-full"
-      aria-label="API 地址"
-      placeholder="API 地址，如 https://example.com/api.php/provide/vod"
-      value={url}
-      onChange={(e) => setUrl(e.target.value)}
-    />
-    <input
-      className="input w-full"
-      aria-label="详情页地址（可选）"
-      placeholder="详情页地址（可选），如 https://example.com"
-      value={detail}
-      onChange={(e) => setDetail(e.target.value)}
-    />
-      <ToggleRow label="仅用于动漫" description="开启后只参与动漫片子的搜索、播放换源和更新检查" checked={animeOnly} onChange={setAnimeOnly} />
-      <label className="flex items-center gap-2 text-xs text-muted">
-        <input
-          type="checkbox"
-          className="h-3.5 w-3.5 accent-pink-500"
-          checked={isAdult}
-          onChange={(e) => setIsAdult(e.target.checked)}
-        />
-        标记为成人内容源（受成人过滤控制）
-      </label>
-      <div className="flex gap-2 justify-end">
-        <button className="btn-ghost btn-sm" onClick={onCancel}>
-          取消
-        </button>
-        <button className="btn-primary btn-sm" onClick={submit}>
-          {initial ? '更新' : '添加'}
-        </button>
-      </div>
-    </div>
   );
 }

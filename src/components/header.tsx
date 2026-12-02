@@ -20,6 +20,7 @@ import { useDesktopMedia } from './use-desktop-media';
 import { RECOMMEND_CATEGORIES as CATALOG_CATEGORIES, type RecommendKind } from '@/lib/recommend-catalog';
 import { LibraryMediaNav } from './books/library-media-manager';
 import type { BookContentType } from '@/lib/books/types';
+import { useAppStore } from '@/lib/store';
 import { headerSearchHref } from '@/lib/header-search';
 
 
@@ -35,9 +36,11 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
   onSearch?: (query: string) => void;
 }) {
   const desktopMedia = useDesktopMedia();
+  const adultPageEnabled = useAppStore(state => state.adultPageEnabled);
   const hghubHidden = useHghubHidden();
   const router = useRouter();
   const pathname = usePathname();
+  const inAdult = pathname === '/adult';
   const inLibrary = pathname.startsWith('/library');
   const inHghub = pathname === '/hghub';
   const inHongguo = pathname === '/short-drama';
@@ -72,7 +75,7 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
   const searchHistory = useSearchHistory(query);
   const withSearchHistory = !inLibrary && !onSearch;
   const showCatalogTabs = Boolean(catalogKind && onCatalogKind && !initialQuery);
-  const searchLabel = inHongguo ? '搜索短剧' : inLibrary ? '搜索书名或作者' : '搜索影片';
+  const searchLabel = inAdult ? '搜索成人片库' : inHongguo ? '搜索短剧' : inLibrary ? '搜索书名或作者' : '搜索影片';
 
   const submitSearch = (text: string) => {
     const q = text.trim().slice(0, 100);
@@ -108,8 +111,9 @@ export function Header({ showSearch = false, catalogKind, onCatalogKind, initial
           <Link href="/" aria-label="YYTV 首页" className="brand-wordmark">YY<span>TV</span></Link>
           <HeaderLink href="/" active={pathname === '/' && !initialQuery && (!catalogKind || catalogKind === 'featured')}>首页</HeaderLink>
           {showCatalogTabs && onCatalogKind && <div role="tablist" aria-label="推荐分类" className="catalog-nav">{CATALOG_CATEGORIES.map((category, index) => <button key={category.id} type="button" role="tab" id={`recommend-category-${category.id}`} aria-controls="recommend-catalog-panel" aria-selected={catalogKind === category.id} tabIndex={catalogKind === category.id || (catalogKind === 'featured' && index === 0) ? 0 : -1} onKeyDown={(event) => navigate(event, index)} onClick={() => onCatalogKind(category.id)}>{category.label}</button>)}</div>}
-          {!showCatalogTabs && (desktopMedia || inLibrary || inHghub || inHongguo) && <div className="catalog-nav">{CATALOG_CATEGORIES.map(c => <HeaderLink key={c.id} href={`/?kind=${c.id}`} active={catalogKind === c.id}>{c.label}</HeaderLink>)}</div>}
+          {!showCatalogTabs && (desktopMedia || inLibrary || inHghub || inHongguo || inAdult) && <div className="catalog-nav">{CATALOG_CATEGORIES.map(c => <HeaderLink key={c.id} href={`/?kind=${c.id}`} active={catalogKind === c.id}>{c.label}</HeaderLink>)}</div>}
           {desktopMedia && <HeaderLink href={shortDramaHref} active={inHongguo}>短剧</HeaderLink>}
+          {adultPageEnabled && <HeaderLink href="/adult" active={inAdult}>成人</HeaderLink>}
           <HeaderLink href="/library" active={inLibrary}>图书馆</HeaderLink>
           {desktopMedia && hghubHidden === false && <HeaderLink href="/hghub" active={inHghub} onNavigate={inHghub ? undefined : markHghubEntry}>HGhub</HeaderLink>}
 

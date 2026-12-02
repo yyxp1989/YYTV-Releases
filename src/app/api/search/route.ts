@@ -3,9 +3,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { animeAdapter, MAX_SEARCH_SOURCES, sourcesForKind } from '@/lib/source-policy';
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
+import { cmsApiUrl, cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
+import { isHgSource } from '@/lib/hg-source';
+import { hgHome, hgSearch } from '@/lib/hg-edge';
+import { hgItemsToSearchResults } from '@/lib/hg-mapping';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -13,9 +16,9 @@ export const runtime = 'nodejs';
 interface SearchBody {
   wd: string;
   sources: SourceConfig[];
-  filterAdult?: boolean;
   kind?: string;
   includeBackups?: boolean;
+  browsePage?: number;
 }
 
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
@@ -23,7 +26,8 @@ const SEARCH_CACHE_TTL = 60 * 1000;
 
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
 function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean, kind?: string): string {
-  const urls = JSON.stringify(sources.map((s) => [s.key, s.url.replace(/\/+$/, ''), s.preferred === true]).sort((a, b) => String(a).localeCompare(String(b))));
+  const urls = JSON.stringify(sources.map(s => [s.key, s.url.replace(/\/+$/, ''), s.preferred === true, s.isAdult === true, s.adultOnly === true, s.adultCatalog, s.hg?.origin, s.hg?.version])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
   return `search:${kind || "general"}:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
 }
 
@@ -61,7 +65,7 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string, requestSignal: AbortSignal): Promise<SourceSearchOutcome> {
+async function searchSource(source: SourceConfig, wd: string, requestSignal: AbortSignal, browsePage?: number): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
@@ -98,8 +102,8 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
   });
 
   const base = source.url.replace(/\/+$/, '');
-  const fetchPage = async (page: number, timeoutMs = 8000) => {
-    const api = `${base}?ac=videolist&wd=${encodeURIComponent(wd)}&pg=${page}`;
+  const fetchPage = async (page: number, timeoutMs = 8000, category?: string) => {
+    const api = cmsApiUrl(base, { ac: 'videolist', ...(wd && { wd }), ...(category && { t: category }), pg: String(page) });
     const res = await fetchUpstream(api, {
       timeoutMs,
       headers: cmsRequestHeaders(),
@@ -128,7 +132,27 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
   };
 
   const run = async (): Promise<SourceSearchOutcome> => {
-    if (animeAdapter(source)) return { sourceKey: source.key, ok: true, list: await searchAnimeSource(source, wd, signal) };
+    if (isHgSource(source)) {
+      const verdict = await checkUpstreamAllowed(source.hg.origin);
+      if (!verdict.ok) throw new Error(verdict.reason);
+      const list = browsePage ? await hgHome(source.hg.origin, { page: browsePage, size: 30, signal })
+        : await hgSearch(source.hg.origin, wd, { size: 30, signal });
+      return { sourceKey: source.key, ok: true, list: hgItemsToSearchResults(list.items, source) };
+    }
+    if (animeAdapter(source)) {
+      const list = browsePage ? [] : await searchAnimeSource(source, wd, signal);
+      return { sourceKey: source.key, ok: true, list: source.isAdult || source.adultOnly ? list.map(item => ({ ...item, isAdult: true })) : list };
+    }
+    if (browsePage) {
+      const ids = Array.isArray(source.adultCatalog?.ids) ? source.adultCatalog.ids.filter(id => typeof id === 'string' && /^\d{1,16}$/.test(id)).slice(0, 4) : [];
+      if (source.isAdult || source.adultOnly || !ids.length) {
+        return { sourceKey: source.key, ok: true, list: parseSearchList(await fetchPage(browsePage), source) };
+      }
+      const pages = await Promise.allSettled(ids.map(async id => parseSearchList(await fetchPage(browsePage, 8000, id), source)));
+      const list = pages.flatMap(page => page.status === 'fulfilled' ? page.value : []);
+      if (!pages.some(page => page.status === 'fulfilled')) throw new Error('成人类目暂时无法读取');
+      return { sourceKey: source.key, ok: true, list };
+    }
     const { first, list } = await firstPage();
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
@@ -176,7 +200,7 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
 }
 
 /** 合并 + 去重 + 过滤 + 排序，stream 与非 stream 两种模式共用 */
-function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAdult: boolean): SearchResponse {
+function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, adult: boolean): SearchResponse {
   const seen = new Set<string>();
   let list = outcomes.flatMap((o) => o.list).filter((item) => {
     const key = `${item.sourceKey}_${item.vodId}`;
@@ -185,13 +209,13 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
     return true;
   });
 
-  list = filterAdultResults(list, filterAdult);
+  list = adult ? list.filter(item => item.isAdult) : filterAdultResults(list, true);
   // 部分源站做分词/OR 模糊搜索（搜「摔跤吧！爸爸」返回一堆「爸爸XXX」），按关键词过滤
-  list = filterRelevantResults(list, wd);
+  if (wd) list = filterRelevantResults(list, wd);
 
   // 精确命中（忽略标点差异）排在最前，其余按名称（与旧版一致），名称相同按源名
   const exact = normalizeTitle(wd);
-  list.sort((a, b) => {
+  if (wd) list.sort((a, b) => {
     const aExact = normalizeTitle(a.name || '') === exact ? 0 : 1;
     const bExact = normalizeTitle(b.name || '') === exact ? 0 : 1;
     if (aExact !== bExact) return aExact - bExact;
@@ -208,20 +232,20 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
 }
 
 /** 先查用户启用的优先源；手动换源和更新检查可明确要求检查全部。 */
-async function collectOutcomes(sources: SourceConfig[], wd: string, filterAdult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void): Promise<SourceSearchOutcome[]> {
+async function collectOutcomes(sources: SourceConfig[], wd: string, adult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void, browsePage?: number): Promise<SourceSearchOutcome[]> {
   const preferred = !includeBackups ? sources.filter(source => source.preferred === true) : [];
   const first = preferred.length ? preferred : sources, outcomes: SourceSearchOutcome[] = [];
   const run = async (batch: SourceConfig[]) => {
     if (requestSignal.aborted) return;
     await Promise.all(batch.map(async source => {
-      const outcome = await searchSource(source, wd, requestSignal);
+      const outcome = await searchSource(source, wd, requestSignal, browsePage);
       if (requestSignal.aborted) return;
       outcomes.push(outcome);
       onSource?.(outcome);
     }));
   };
   await run(first);
-  if (!requestSignal.aborted && preferred.length && !aggregateOutcomes(outcomes, wd, filterAdult).list.length) await run(sources.filter(source => source.preferred !== true));
+  if (!requestSignal.aborted && preferred.length && !aggregateOutcomes(outcomes, wd, adult).list.length) await run(sources.filter(source => source.preferred !== true));
   return outcomes;
 }
 
@@ -238,23 +262,27 @@ export async function POST(req: Request) {
   let body: SearchBody;
   try {
     body = (await req.json()) as SearchBody;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('请求格式错误');
   } catch {
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
 
-  const wd = (body.wd || '').trim();
-  if (!wd || wd.length > 100) {
+  const adult = body.kind === 'adult';
+  const browsePage = adult && typeof body.browsePage === 'number' && Number.isInteger(body.browsePage)
+    && body.browsePage > 0 && body.browsePage <= 20 ? body.browsePage : undefined;
+  const wd = typeof body.wd === 'string' ? body.wd.trim() : '';
+  if ((!wd && !browsePage) || wd.length > 100) {
     return NextResponse.json({ error: '搜索关键词无效' }, { status: 400 });
   }
   if (!Array.isArray(body.sources) || body.sources.length === 0) {
     return NextResponse.json({ error: '请至少选择一个点播源' }, { status: 400 });
   }
-  const kind = ['movie', 'tv', 'anime'].includes(body.kind || '') ? body.kind : undefined;
-  const sources = sourcesForKind(body.sources.filter(s => s && typeof s.url === 'string' && typeof s.key === 'string').slice(0, MAX_SEARCH_SOURCES), kind);
-  const filterAdult = body.filterAdult !== false;
+  const kind = ['movie', 'tv', 'anime', 'adult'].includes(body.kind || '') ? body.kind : undefined;
+  const sources = sourcesForKind(body.sources.filter(s => s && typeof s.url === 'string' && typeof s.key === 'string'), kind)
+    .slice(0, browsePage ? 12 : MAX_SEARCH_SOURCES);
 
-  const includeBackups = body.includeBackups === true;
-  const cacheKey = searchCacheKey(wd, sources, filterAdult, kind) + (includeBackups ? ':all' : ':preferred');
+  const includeBackups = !!browsePage || body.includeBackups === true;
+  const cacheKey = searchCacheKey(wd, sources, !adult, kind) + (browsePage ? `:page-${browsePage}` : '') + (includeBackups ? ':all' : ':preferred');
   const cached = getCache<SearchResponse>(cacheKey);
   if (cached) {
     // 流式模式下缓存命中也要走 done 事件，客户端解析逻辑保持单一
@@ -269,8 +297,8 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await collectOutcomes(sources, wd, filterAdult, req.signal, includeBackups);
-    const payload = aggregateOutcomes(outcomes, wd, filterAdult);
+    const outcomes = await collectOutcomes(sources, wd, adult, req.signal, includeBackups, undefined, browsePage);
+    const payload = aggregateOutcomes(outcomes, wd, adult);
     if (!req.signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
   }
@@ -291,12 +319,12 @@ export async function POST(req: Request) {
         }
       };
 
-      const outcomes = await collectOutcomes(sources, wd, filterAdult, signal, includeBackups, outcome => {
-        const { list } = aggregateOutcomes([outcome], wd, filterAdult);
+      const outcomes = await collectOutcomes(sources, wd, adult, signal, includeBackups, outcome => {
+        const { list } = aggregateOutcomes([outcome], wd, adult);
         send({ type: 'source', ...outcome, list });
-      });
+      }, browsePage);
 
-      const payload = aggregateOutcomes(outcomes, wd, filterAdult);
+      const payload = aggregateOutcomes(outcomes, wd, adult);
       if (!signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
       send({ type: 'done', list: payload.list, failures: payload.failures });
       closed = true;

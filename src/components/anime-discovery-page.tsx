@@ -5,8 +5,10 @@ import { useEffect, useMemo, useRef, useState, useTransition, type KeyboardEvent
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
-import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
+import { useAppStore } from '@/lib/store';
 import { sourcesForKind } from '@/lib/source-policy';
+import { NO_MATCHING_VOD_SOURCES } from '@/lib/vod-source-tags';
+import { useVodSources } from './use-vod-sources';
 import { ANIME_WEEKDAYS, ANIME_SCHEDULE_SELECTIONS, animeDiscoverySection, animeScheduleDay, animeScheduleSelection, animeWeek, type AnimeScheduleSelection } from '@/lib/anime-calendar';
 import type { AnimeRankingEntry, RecommendItem } from '@/lib/recommend-catalog';
 import { Header } from './header';
@@ -24,11 +26,9 @@ export function AnimeDiscoveryPage({ view }: { view: 'ranking' | 'schedule' }) {
   const router = useRouter(), { toast } = useToast();
   const params = useSearchParams();
   const [selected, setSelected] = useState<RecommendItem | null>(null);
-  const customAPIs = useAppStore(state => state.customAPIs), envSources = useAppStore(state => state.envSources), selectedKeys = useAppStore(state => state.selectedKeys);
-  const sourcePreferences = useAppStore(state => state.sourcePreferences), sourceHealth = useAppStore(state => state.sourceHealth), subscriptions = useAppStore(state => state.subscriptions);
-  const sources = useMemo(() => sourcesForKind([...new Set(selectedKeys)].map(key => resolveSource({ customAPIs, envSources, sourcePreferences }, key))
-    .filter((source): source is NonNullable<typeof source> => !!source && !isSourceDisabled({ sourceHealth }, source.key) && !isInDisabledSubscription({ subscriptions }, source.key)), 'anime'), [customAPIs, envSources, selectedKeys, sourcePreferences, sourceHealth, subscriptions]);
-  const pick = (item: RecommendItem) => { if (!sources.length) { toast('请先添加并勾选点播源', 'warning'); return; } setSelected(item); };
+  const enabledSources = useVodSources();
+  const sources = useMemo(() => sourcesForKind(enabledSources, 'anime'), [enabledSources]);
+  const pick = (item: RecommendItem) => { if (!sources.length) { toast(NO_MATCHING_VOD_SOURCES, 'warning'); return; } setSelected(item); };
   return <div className="min-h-screen flex flex-col">
     <Header showSearch catalogKind="anime" onCatalogKind={kind => router.push(kind === 'featured' ? '/' : `/?kind=${kind}`)} />
     <main className="cinema-home anime-discovery-page flex-1" role="tabpanel" id="recommend-catalog-panel" aria-labelledby="recommend-category-anime">

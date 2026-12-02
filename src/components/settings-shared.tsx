@@ -87,20 +87,24 @@ export function Switch({
   onChange,
   label,
   title,
+  disabled,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
   title?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
+      type="button"
       role="switch"
+      disabled={disabled}
       aria-checked={checked}
       aria-label={label}
       title={title ?? label}
       className={cn(
-        'relative h-[22px] w-10 shrink-0 rounded-full transition-colors duration-200',
+        'relative h-[22px] w-10 shrink-0 rounded-full transition-colors duration-200 disabled:opacity-45',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
         checked ? 'bg-accent' : 'bg-chip ring-1 ring-inset ring-line'
       )}
@@ -230,9 +234,9 @@ export function HealthBadge({ sourceKey }: { sourceKey: string }) {
     return (
       <span
         className="text-[10px] px-1.5 py-0.5 rounded bg-warning/15 text-warning shrink-0"
-        title="所属订阅已被停用，该源暂不参与搜索；到「数据源订阅」重新启用即可"
+        title="可在「设置 → 点播源」重新启用所属分组"
       >
-        订阅已停用
+        所属分组已停用
       </span>
     );
   }

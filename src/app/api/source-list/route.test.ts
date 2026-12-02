@@ -193,6 +193,15 @@ describe('POST /api/source-list local files', () => {
     const tvbox = await POST(upload(JSON.stringify({ sites: [{ name: '直连', type: 1, api: 'https://example.com/api' }, { name: '脚本', type: 3, api: 'csp_test' }] })));
     expect(tvbox.status).toBe(200); expect(await tvbox.json()).toMatchObject({ sources: [{ name: '直连' }], stats: { skipped: 1 } });
   });
+  it('distinguishes HGhubX plugin packages on both URL and file import', async () => {
+    state.body = { manifest: { runtime: { kind: 'quickjs' } }, code: 'module.exports = {}', schemaVersion: 1 };
+    const remote = await GET(makeRequest('https://plugins.example/hg'));
+    const local = await POST(upload(JSON.stringify(state.body)));
+    for (const response of [remote, local]) {
+      expect(response.status).toBe(422);
+      expect((await response.json()).error).toContain('HGhub 的「视频源管理」');
+    }
+  });
   it('requires authentication, rejects malformed and oversized bodies before any changes', async () => {
     expect((await POST(upload('{}', 'invalid'))).status).toBe(401);
     expect((await POST(upload('{broken'))).status).toBe(400);

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, utilityProcess, Notification, powerMonitor } = require('electron');
+const { app, clipboard, BrowserWindow, dialog, ipcMain, Menu, net, session, shell, utilityProcess, Notification, powerMonitor } = require('electron');
 const fs = require('node:fs/promises');
 const { localFetch } = require('./local-fetch.cjs');
 const path = require('node:path');
@@ -276,6 +276,12 @@ function configureSession() {
   });
   ses.on('will-download', (_event, item) => {
     item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename())) });
+  });
+  ipcMain.handle('libretv:paste-source-input', event => {
+    assertTrusted(event);
+    if (!mainWindow?.isFocused() || !clipboard.readText().trim()) return false;
+    event.sender.paste();
+    return true;
   });
   ipcMain.handle('libretv:hghub-hidden', event => { assertTrusted(event); return hghub.hidden; });
   const assertHongguoTab = event => {

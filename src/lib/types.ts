@@ -1,3 +1,5 @@
+import type { HgSourceMeta } from './hg-source';
+
 // 采集站（Apple CMS 资源站）描述
 export interface SourceConfig {
   /** 可编辑的默认优先状态；用户按地址保存的选择覆盖此值。 */
@@ -12,6 +14,15 @@ export interface SourceConfig {
   isAdult?: boolean;
   /** 专用动漫源仅参与动漫检索；通用源同时作为动漫备用。 */
   scope?: 'anime';
+  /** Named section within an imported list. */
+  vodGroup?: string;
+  /** Client-side classification projected into this request. */
+  vodKinds?: ('movie' | 'tv' | 'anime')[];
+  adultCatalog?: VodAdultCatalog;
+  adultOnly?: boolean;
+  hasAdultCatalog?: boolean;
+  /** HGhub 插件源（hg.json）：只经 /api/hg 专用解码链路取源。 */
+  hg?: HgSourceMeta;
 }
 
 export interface SearchResultItem {
@@ -36,6 +47,7 @@ export interface SearchResultItem {
 }
 
 export interface VideoInfo {
+  isAdult?: boolean;
   title?: string;
   cover?: string;
   desc?: string;
@@ -68,6 +80,45 @@ export interface PlaybackProbe {
   bandwidth?: number;
   duration?: number;
   error?: string;
+}
+
+export type SourceCheckTarget = Pick<SourceConfig, 'url' | 'detail' | 'name' | 'scope'>;
+export type SourceCheckStatus = 'playable' | 'no-sample' | 'media-unavailable' | 'unreachable' | 'restricted' | 'invalid' | 'inconclusive';
+
+export interface VodSourceCategory {
+  name: string;
+  typeId?: string;
+  kind?: 'movie' | 'tv' | 'anime' | 'adult';
+}
+
+export interface VodAdultCatalog {
+  ids: string[];
+  names: string[];
+}
+
+export interface VodCatalogSample {
+  title: string;
+  category?: string;
+  year?: string;
+  adult?: boolean;
+}
+
+export interface SourceCheckResult {
+  status: SourceCheckStatus;
+  ms: number;
+  count?: number;
+  sampleTitle?: string;
+  catalogSamples?: VodCatalogSample[];
+  height?: number;
+  error?: string;
+  categories?: VodSourceCategory[];
+  /** hg.json 解析出的插件描述（仅 hg 源返回）。 */
+  hg?: HgSourceMeta;
+}
+
+export interface SourceCheckRecord extends SourceCheckResult {
+  fingerprint: string;
+  checkedAt: number;
 }
 
 export interface DoubanItem {
@@ -232,6 +283,8 @@ export interface LiveEpgResponse {
 export type SubscriptionSkipReason =
   /** Spider 类站点（csp_* / jar / js / py），需 TVBOX 引擎才能运行 */
   | 'spider'
+  /** HGhubX 沙箱中的可执行源插件 */
+  | 'hghubPlugin'
   /** 仅提供 XML 接口或不支持的类型 */
   | 'xml'
   /** 站点自身标记为不可搜索（本站只有搜索入口，导入后无法使用） */
@@ -258,7 +311,7 @@ export interface SubscriptionParseStats {
 /**
  * 远程订阅解析结果。
  * `sources` 为点播源（Apple CMS 采集站），`liveSources` 为直播源（M3U + 可选 EPG）。
- * 兼容两种订阅格式：LibreTV-SourceList JSON 与 TVBOX 配置 JSON（`sites` / `lives`）。
+ * 兼容 YYTV、TVBox、api_site 及其他静态采集清单。
  * 老格式订阅只有 `sources`，此时 `liveSources` 为空数组。
  */
 export interface SourceListPayload {
@@ -268,4 +321,5 @@ export interface SourceListPayload {
   liveSources: Omit<LiveSourceConfig, 'key'>[];
   /** 解析统计（格式、跳过与截断），老数据可能缺失 */
   stats?: SubscriptionParseStats;
+  duplicates?: number;
 }

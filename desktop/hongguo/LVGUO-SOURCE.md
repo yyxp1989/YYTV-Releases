@@ -1,6 +1,6 @@
 # lvguo-core 对应源码
 
-YYTV 的 Apple Silicon 构建使用 lvguo-core 1.1.6，ABI v1，固定在 `core-v1.1.6` 的提交 `040333b176a60f9703972c4e2295963b54d5a31c`。源码及锁文件见[上游固定提交](https://github.com/Amor5207/lvguo-core/tree/040333b176a60f9703972c4e2295963b54d5a31c)。Core 采用 GPL-3.0，许可证随二进制提供。
+YYTV 的 Apple Silicon 构建使用 lvguo-core 1.1.9，ABI v1，固定在 `core-v1.1.9` 的提交 `98e13a601012d70a87ef0aaf409e4c25f727148d`。源码及锁文件见[上游固定提交](https://github.com/Amor5207/lvguo-core/tree/98e13a601012d70a87ef0aaf409e4c25f727148d)。Core 采用 GPL-3.0，许可证随二进制提供。
 
 Core 保留 HEVC 等级校正，并支持先发送已缓冲的媒体头部和索引、分段中断后按字节续拉。YYTV 保留原有账号会话和 Core 历史文件的 JSON 写入格式，升级和回滚共用原资料目录。
 

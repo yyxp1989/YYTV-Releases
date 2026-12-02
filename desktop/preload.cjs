@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 if (location.origin === 'https://libretv.localhost') {
   contextBridge.exposeInMainWorld('libreTVDesktop', Object.freeze({
     platform: 'macos-arm64',
+    pasteSourceInput: () => ipcRenderer.invoke('libretv:paste-source-input'),
     hongguoOpen: bounds => ipcRenderer.invoke('libretv:hongguo-open', bounds),
     hongguoBounds: bounds => ipcRenderer.invoke('libretv:hongguo-bounds', bounds),
     hongguoBridge: (action, input) => ipcRenderer.invoke('libretv:hongguo-bridge', action, input),

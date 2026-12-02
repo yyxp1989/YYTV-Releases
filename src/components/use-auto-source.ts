@@ -4,7 +4,7 @@ import { sourceSupportsKind, type SourceMediaKind } from '@/lib/source-policy';
 import { api } from '@/lib/client-api';
 import { matchingCandidates, titleIdentity } from '@/lib/catalog';
 import { choosePlayback, episodeIdentity, loadPlaybackContext, savePlaybackContext, type EpisodeTarget, type PlaybackChoice } from '@/lib/auto-playback';
-import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
+import { selectedVodSources, useAppStore } from '@/lib/store';
 import type { SearchResultItem } from '@/lib/types';
 
 interface Options {
@@ -48,10 +48,10 @@ export function useAutoSource(options: Options) {
       try {
         let pool = loadPlaybackContext(current.context);
         const state = useAppStore.getState();
-        const enabledKeys = new Set(state.selectedKeys.filter((key) => !isSourceDisabled(state, key) && !isInDisabledSubscription(state, key)));
-        pool = matchingCandidates(pool, current.title, current.year).filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return enabledKeys.has(item.sourceKey) && !!source && sourceSupportsKind(source, current.kind); });
-        if (!pool.some((item) => !attempted.current.has(item.sourceKey))) {
-          const sources = [...enabledKeys].map((key) => resolveSource(state, key)).filter((source): source is NonNullable<typeof source> => Boolean(source) && sourceSupportsKind(source!, current.kind));
+        const sources = selectedVodSources(state).filter(source => sourceSupportsKind(source, current.kind));
+        const enabledKeys = new Set(sources.map(source => source.key));
+        pool = matchingCandidates(pool, current.title, current.year).filter(item => enabledKeys.has(item.sourceKey));
+        if (!pool.some(item => !attempted.current.has(item.sourceKey))) {
           const results = await api.search(current.title, sources, state.yellowFilter, { signal: abort.signal, kind: current.kind, includeBackups: true });
           pool = matchingCandidates(results.list, current.title, current.year);
         }

@@ -1,4 +1,5 @@
 import { describeParseStats, parseSubscriptionJson, parseSubscriptionPayload, withSkipped } from './tvbox-parser';
+import { hgPayloadFromPackage } from './hg-source';
 import { checkLiveUrlAllowed, isValidProxyUrl } from './ssrf';
 import { SOURCE_IMPORT_MAX_BYTES } from './source-import';
 import type { SourceListPayload } from './types';
@@ -20,8 +21,11 @@ export async function readSourceListText(input: { body: ReadableStream<Uint8Arra
     return text + decoder.decode();
   } finally { await reader.cancel().catch(() => {}); }
 }
-export async function parseSourceListText(text: string): Promise<SourceListPayload> {
+export async function parseSourceListText(text: string, options: { sourceUrl?: string } = {}): Promise<SourceListPayload> {
   if (new TextEncoder().encode(text).byteLength > SOURCE_IMPORT_MAX_BYTES) throw new Error('源 JSON 文件不能超过 2 MB');
+  // hg.json（HGhub 插件包）不是源列表：解析 manifest 后作为单条 hg 源导入，code 不在此执行。
+  const hg = hgPayloadFromPackage(text, options.sourceUrl);
+  if (hg) return hg;
   const parsed = parseSubscriptionPayload(parseSubscriptionJson(text));
   const sources = parsed.sources.filter(source => isValidProxyUrl(source.url));
   const checked = await Promise.all(parsed.liveSources.map(async source => {
@@ -34,5 +38,5 @@ export async function parseSourceListText(text: string): Promise<SourceListPaylo
     const detail = describeParseStats(stats);
     throw new Error(detail ? `未找到可导入的源：${detail}` : '源列表为空');
   }
-  return { name: parsed.name, sources, liveSources, stats };
+  return { ...parsed, sources, liveSources, stats };
 }

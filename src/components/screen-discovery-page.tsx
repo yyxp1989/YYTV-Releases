@@ -5,8 +5,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { SCREEN_DISCOVERY_SECTIONS, screenDiscoveryCharts, screenDiscoverySelection, screenDiscoveryUrl, type ScreenKind } from '@/lib/screen-discovery';
 import type { RecommendItem } from '@/lib/recommend-catalog';
-import { isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
 import { sourcesForKind } from '@/lib/source-policy';
+import { NO_MATCHING_VOD_SOURCES } from '@/lib/vod-source-tags';
+import { useVodSources } from './use-vod-sources';
 import { Header } from './header';
 import { SiteFooter } from './site-footer';
 import { DetailModal } from './detail-modal';
@@ -23,12 +24,10 @@ export function ScreenDiscoveryPage({ kind }: { kind: ScreenKind }) {
   const section = SCREEN_DISCOVERY_SECTIONS[kind].find(section => section.id === selection.section)!;
   const label = kind === 'movie' ? '电影' : '剧集';
   const [selected, setSelected] = useState<RecommendItem | null>(null);
-  const customAPIs = useAppStore(state => state.customAPIs), envSources = useAppStore(state => state.envSources), selectedKeys = useAppStore(state => state.selectedKeys);
-  const sourcePreferences = useAppStore(state => state.sourcePreferences), sourceHealth = useAppStore(state => state.sourceHealth), subscriptions = useAppStore(state => state.subscriptions);
-  const sources = useMemo(() => sourcesForKind([...new Set(selectedKeys)].map(key => resolveSource({ customAPIs, envSources, sourcePreferences }, key))
-    .filter((source): source is NonNullable<typeof source> => !!source && !isSourceDisabled({ sourceHealth }, source.key) && !isInDisabledSubscription({ subscriptions }, source.key)), kind), [customAPIs, envSources, selectedKeys, sourcePreferences, sourceHealth, subscriptions, kind]);
+  const enabledSources = useVodSources();
+  const sources = useMemo(() => sourcesForKind(enabledSources, kind), [enabledSources, kind]);
   const { query, entries, warnings } = useScreenDiscovery(kind, selection), first = query.data?.pages[0];
-  const pick = (item: RecommendItem) => { if (!sources.length) { toast('请先添加并勾选点播源', 'warning'); return; } setSelected(item); };
+  const pick = (item: RecommendItem) => { if (!sources.length) { toast(NO_MATCHING_VOD_SOURCES, 'warning'); return; } setSelected(item); };
   useEffect(() => {
     if ((rawSection !== null && rawSection !== selection.section) || (rawChart !== null && rawChart !== selection.chart)) router.replace(screenDiscoveryUrl(kind, selection.section, selection.chart), { scroll: false });
   }, [kind, rawSection, rawChart, selection.section, selection.chart, router]);

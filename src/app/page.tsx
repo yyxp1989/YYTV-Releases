@@ -7,15 +7,17 @@ import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
-import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
+import { useAppStore, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
-import { buildCatalogUrl, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { buildCatalogUrl, formatDisableTtl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { SiteFooter } from '@/components/site-footer';
 import type { RecommendKind, RecommendItem } from '@/lib/recommend-catalog';
 import { sourcesForKind } from '@/lib/source-policy';
+import { NO_MATCHING_VOD_SOURCES } from '@/lib/vod-source-tags';
+import { useVodSources } from '@/components/use-vod-sources';
 import { knownMediaKind } from '@/lib/history-catalog';
 import { ActorSearchResults } from '@/components/actor-search-results';
 import { InfiniteCatalogLoader } from '@/components/infinite-catalog-loader';
@@ -45,7 +47,6 @@ function HomeContent() {
   // 打开设置抽屉/历史面板等无关 store 变化，都不应触发首页整树重渲染
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
-  const sourcePreferences = useAppStore((s) => s.sourcePreferences);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const sourceHealth = useAppStore((s) => s.sourceHealth);
@@ -64,23 +65,9 @@ function HomeContent() {
     envSources.find((a) => a.key === key)?.name ??
     key;
 
-  const enabledSources = useMemo(() => {
-    // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索
-    const seen = new Set<string>();
-    return selectedKeys
-      .map((key) => resolveSource({ customAPIs, envSources, sourcePreferences }, key))
-      .filter((s): s is NonNullable<typeof s> => {
-        if (!s || !validateSourceUrl(s.url) || seen.has(s.key)) return false;
-        seen.add(s.key);
-        return true;
-      })
-      // 自动停用期内的源不参与搜索（到期自动恢复）
-      .filter((s) => !isSourceDisabled({ sourceHealth }, s.key))
-      // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
-      .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, sourcePreferences, selectedKeys, sourceHealth, subscriptions]);
+  const configuredSources = useVodSources(true);
+  const enabledSources = useMemo(() => configuredSources.filter(source => !isSourceDisabled({ sourceHealth }, source.key)), [configuredSources, sourceHealth]);
   const selectedSources = useMemo(() => sourcesForKind(enabledSources, catalogKind), [enabledSources, catalogKind]);
-  const detailSources = useMemo(() => sourcesForKind(enabledSources, recommendation?.kind || catalogKind), [enabledSources, recommendation?.kind, catalogKind]);
   const disabledSources = useMemo(
     () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
     [selectedKeys, sourceHealth]
@@ -89,9 +76,9 @@ function HomeContent() {
   const offSubscriptionSources = useMemo(
     () =>
       selectedKeys.filter(
-        (key) => !isSourceDisabled({ sourceHealth }, key) && isInDisabledSubscription({ subscriptions }, key)
+        (key) => !isSourceDisabled({ sourceHealth }, key) && isInDisabledSubscription({ subscriptions, customAPIs }, key)
       ),
-    [selectedKeys, sourceHealth, subscriptions]
+    [selectedKeys, sourceHealth, subscriptions, customAPIs]
   );
 
   const actorSearchKey = ['actor-search', urlQuery.slice(0, 100), selectedSources] as const;
@@ -116,7 +103,7 @@ function HomeContent() {
   }, [urlQuery]);
   const actorMode = useRef(isActorSearch);
   actorMode.current = isActorSearch;
-  const titleSearchKey = useMemo(() => ['search', catalogKind, urlQuery, selectedKeys, yellowFilter, sourcePreferences, customAPIs, envSources], [catalogKind, urlQuery, selectedKeys, yellowFilter, sourcePreferences, customAPIs, envSources]);
+  const titleSearchKey = useMemo(() => ['search', catalogKind, urlQuery, yellowFilter, configuredSources], [catalogKind, urlQuery, yellowFilter, configuredSources]);
   useEffect(() => {
     if (isActorSearch) void queryClient.cancelQueries({ queryKey: titleSearchKey, exact: true });
   }, [isActorSearch, queryClient, titleSearchKey]);
@@ -179,7 +166,7 @@ function HomeContent() {
         {urlQuery && isActorSearch && <ActorSearchResults key={`${urlQuery}:${catalogKind}`} query={actorSearch} initialKind={catalogKind === 'movie' || catalogKind === 'tv' ? catalogKind : undefined}
           onRestart={() => queryClient.resetQueries({ queryKey: actorSearchKey, exact: true })}
           onPick={work => {
-            if (!sourcesForKind(enabledSources, work.kind).length) { toast('请先添加并勾选点播源', 'warning'); return; }
+            if (!sourcesForKind(enabledSources, work.kind).length) { toast(NO_MATCHING_VOD_SOURCES, 'warning'); return; }
             setDetailSelection(work.candidates.length ? { item: work.candidates[0], candidates: work.candidates } : null);
             setRecommendation(work); setRecommendationTitle(work.title);
           }} />}
@@ -225,7 +212,7 @@ function HomeContent() {
 
             {offSubscriptionSources.length > 0 && (
               <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
-                {offSubscriptionSources.length} 个源所属的订阅已停用，未参与本次搜索（在设置 → 数据源订阅中可重新启用）：
+                {offSubscriptionSources.length} 个源所属分组已停用，可在「设置 → 点播源」重新启用：
                 {offSubscriptionSources.map((key) => sourceName(key)).join('、')}
               </div>
             )}
@@ -273,7 +260,7 @@ function HomeContent() {
 
       <SiteFooter />
 
-      <DetailModal navigationKey={searchParams.toString()} key={recommendationTitle || (detailSelection ? `${detailSelection.item.sourceKey}:${detailSelection.item.vodId}` : 'closed')} item={detailSelection?.item || null} candidates={detailSelection?.candidates} automatic={!detailSelection?.manual} recommendation={recommendation || undefined} catalogKind={knownMediaKind(catalogKind)} lookupTitle={recommendationTitle || undefined} sources={detailSources} onClose={() => { setDetailSelection(null); setRecommendationTitle(''); }} />
+      <DetailModal navigationKey={searchParams.toString()} key={recommendationTitle || (detailSelection ? `${detailSelection.item.sourceKey}:${detailSelection.item.vodId}` : 'closed')} item={detailSelection?.item || null} candidates={detailSelection?.candidates} automatic={!detailSelection?.manual} recommendation={recommendation || undefined} catalogKind={knownMediaKind(catalogKind)} lookupTitle={recommendationTitle || undefined} sources={enabledSources} onClose={() => { setDetailSelection(null); setRecommendationTitle(''); }} />
     </div>
   );
 }
@@ -300,15 +287,13 @@ function ResultsSkeleton() {
 function NoSourceGuide({ hasSources = false }: { hasSources?: boolean }) {
   return (
     <div className="border border-dashed border-line rounded-xl p-10 text-center max-w-lg mx-auto">
-      <h3 className="text-content font-medium mb-2">{hasSources ? '尚未勾选点播源' : '先添加一个点播源'}</h3>
+      <h3 className="text-content font-medium mb-2">{hasSources ? '当前没有可用点播源' : '先添加一个点播源'}</h3>
       <p className="text-sm text-muted leading-relaxed">
         {hasSources ? (
-          <>点击右上角「设置」，勾选要参与搜索的点播源后重新搜索。</>
+          <>{NO_MATCHING_VOD_SOURCES}</>
         ) : (
           <>
-            YYTV 支持自定义采集站。点击右上角「设置 → 添加 API」，填入一个
-            Apple CMS 采集站地址（如 <code className="text-accent text-xs">https://example.com/api.php/provide/vod</code>），
-            勾选后即可开始搜索。
+            在「设置 → 点播源」添加采集 API、订阅链接或 JSON 文件并启用。
           </>
         )}
       </p>

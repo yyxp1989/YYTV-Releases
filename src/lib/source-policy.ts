@@ -1,6 +1,7 @@
-import type { SourceConfig } from './types';
+import type { SourceCheckTarget, SourceConfig } from './types';
+import { isAdultHgCatalog } from './hg-source';
 
-export type SourceMediaKind = 'movie' | 'tv' | 'anime';
+export type SourceMediaKind = 'movie' | 'tv' | 'anime' | 'adult';
 export type AnimeAdapter = 'xifan-next' | '2k-anime';
 /** A removed source's key must never be reassigned to a different URL stored in playback history. */
 export function newImportedSourceKey(prefix = 'custom_import'): string {
@@ -10,6 +11,19 @@ export function newImportedSourceKey(prefix = 'custom_import'): string {
 export function sourcePreferenceKey(url: string): string {
   try { return new URL(url.trim()).toString().replace(/\/+$/, ''); }
   catch { return url.trim().replace(/\/+$/, ''); }
+}
+
+export function sourceIdentity(url: string): string {
+  try {
+    const address = new URL(url);
+    address.hash = '';
+    address.pathname = address.pathname.replace(/\/+$/, '');
+    return address.href.replace(/\/$/, address.search ? '/' : '');
+  } catch { return sourcePreferenceKey(url); }
+}
+
+export function sourceCheckFingerprint(source: SourceCheckTarget): string {
+  return JSON.stringify([sourcePreferenceKey(source.url), source.detail ? sourcePreferenceKey(source.detail) : '', source.scope]);
 }
 export function withSourcePreference(source: SourceConfig, preferences?: Record<string, boolean>): SourceConfig {
   const override = preferences?.[sourcePreferenceKey(source.url)];
@@ -26,7 +40,14 @@ export function isAnimeOnlySource(source: Pick<SourceConfig, 'url' | 'name' | 's
   return source.scope === 'anime' || !!animeAdapter(source) || /樱花动漫|櫻花動漫|稀饭动漫|稀飯動漫|2k\s*动漫|girigiri|番茄动漫|森之屋动漫|叽哔动漫|海星动漫/i.test(source.name) || ['www.yinhuadm.cc', 'yinhuadm.cc', 'dm1.xfdm.pro'].includes(hostOf(source.url));
 }
 export function sourceSupportsKind(source: SourceConfig, kind?: string): boolean {
-  return kind === 'anime' || !isAnimeOnlySource(source);
+  const adultOnly = source.isAdult || source.adultOnly || isAdultHgCatalog(source.hg);
+  if (kind === 'adult') return !!adultOnly || source.hasAdultCatalog === true || !!source.adultCatalog?.ids?.length || !!source.adultCatalog?.names?.length;
+  if (adultOnly) return false;
+  if (kind !== 'anime' && isAnimeOnlySource(source)) return false;
+  const bound = Array.isArray(source.vodKinds) ? source.vodKinds : undefined;
+  if (!bound) return true;
+  if (kind === 'movie' || kind === 'tv' || kind === 'anime') return bound.includes(kind);
+  return true;
 }
 export const MAX_SEARCH_SOURCES = 50;
 

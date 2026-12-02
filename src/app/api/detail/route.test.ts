@@ -13,3 +13,26 @@ it('rejects anime-only source details for movie, TV and missing categories befor
   }
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it('uses the same category evidence to isolate mixed-source playback details', async () => {
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const id = new URL(String(input)).searchParams.get('ids');
+    return Response.json({ list: [{
+      vod_name: '验收条目',
+      type_id: id === '31' ? 31 : 10,
+      type_name: '短剧',
+      vod_play_url: '第1集$https://media.example.org/sample.m3u8',
+    }] });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const source = { key: 'mixed-detail', name: '综合源', url: 'https://cms.example.com/mixed-detail',
+    hasAdultCatalog: true, adultCatalog: { ids: ['31'], names: [] } };
+  const detail = (id: string, kind: string) => {
+    const params = new URLSearchParams({ id, kind, source: JSON.stringify(source) });
+    return GET(new Request('https://local.test/api/detail?' + params, { headers: { cookie: `${SESSION_COOKIE}=${signSession().token}` } }));
+  };
+  expect((await detail('31', 'adult')).status).toBe(200);
+  expect((await detail('31', 'tv')).status).toBe(403);
+  expect((await detail('10', 'tv')).status).toBe(200);
+  expect((await detail('10', 'adult')).status).toBe(403);
+});

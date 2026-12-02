@@ -25,11 +25,15 @@ export function AggregatedCard({
   group,
   onOpen,
   sources,
+  showQuality = true,
+  showAdultBadge = true,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem, candidates?: SearchResultItem[], manual?: boolean) => void;
   /** 完整源配置：探测画质需要 source.url / source.detail，搜索结果里只带 sourceUrl */
   sources?: SourceConfig[];
+  showQuality?: boolean;
+  showAdultBadge?: boolean;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -48,17 +52,17 @@ export function AggregatedCard({
   // 用数组做依赖会让这个 effect 每帧触发，进而 setState 死循环。
   const groupSourcesKey = group.items.map((item) => `${item.sourceKey}:${item.vodId}`).join('|');
   useEffect(() => {
-    prime(group.items);
+    if (showQuality) prime(group.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group.key, groupSourcesKey]);
+  }, [showQuality, group.key, groupSourcesKey]);
 
   // 单源卡片没有「展开」这一步：进入视口 500ms 后交给全局队列（并发 2），
   // 首屏能先亮，又不会把一屏十几张卡同时打向源站
   const { ref: inViewRef, inView } = useInView<HTMLDivElement>(!multi);
   useEffect(() => {
-    if (!multi && inView) probeQueued(group.items);
+    if (showQuality && !multi && inView) probeQueued(group.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [multi, inView, group.key]);
+  }, [showQuality, multi, inView, group.key]);
 
   const activate = () => onOpen(group.items[0], group.items);
 
@@ -143,9 +147,9 @@ export function AggregatedCard({
             <div className="flex flex-wrap gap-1 mb-1.5">
               {group.typeName && <span className="tag bg-accent/15 text-accent">{group.typeName}</span>}
               {group.year && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{group.year}</span>}
-              {adult && <span className="tag bg-pink-500/15 text-pink-600 dark:text-pink-400">(18+)</span>}
+              {showAdultBadge && adult && <span className="tag bg-pink-500/15 text-pink-600 dark:text-pink-400">(18+)</span>}
               {/* 单源卡片没有展开列表，画质只能在这里露出；失败态可点重试 */}
-              {singleKey && (
+              {showQuality && singleKey && (
                 <QualityBadge
                   entry={qualities[singleKey]}
                   loading={probing[singleKey]}
@@ -192,7 +196,7 @@ export function AggregatedCard({
       {multi && (
         <div className="border-t border-line px-2.5 py-1.5 flex items-center justify-between text-sm text-faint">
           <span>自动优选清晰流畅的来源</span>
-          <button type="button" className="btn-ghost btn-sm" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); if (!expanded) probe(group.items); }}>手动选源</button>
+          <button type="button" className="btn-ghost btn-sm" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); if (!expanded && showQuality) probe(group.items); }}>手动选源</button>
         </div>
       )}
       {multi && expanded && (
@@ -252,13 +256,13 @@ export function AggregatedCard({
                   aria-label={`使用 ${item.sourceName} 播放${label && !sharedRemarks ? `，${label}` : ''}`}
                 >
                   <span className="font-medium text-content truncate flex-1 min-w-0">{item.sourceName}</span>
-                  <QualityBadge
+                  {showQuality && <QualityBadge
                     entry={qualities[itemKey]}
                     loading={probing[itemKey]}
                     onRetry={() => retry([item])}
                     // 定宽 + 等宽数字：三行的 360P / 540P / 1080P 左缘对齐，不随字符数抖动
                     className="min-w-[3.25rem] justify-center tabular-nums"
-                  />
+                  />}
                   {/* 集数一致时已提到表头，逐行不再重复 */}
                   {!sharedRemarks && label && (
                     <span className="text-faint shrink-0 tabular-nums">{label}</span>

@@ -1,4 +1,5 @@
 import type { SourceListPayload } from './types';
+import { sourceIdentity } from './source-policy';
 
 /**
  * 数据源订阅（LibreTV-SourceList JSON）的纯解析层：只做字段裁剪、去重与上限，
@@ -31,6 +32,9 @@ interface RawItem {
   preferred?: unknown;
   enabled?: unknown;
   epg?: unknown;
+  group?: unknown;
+  groupName?: unknown;
+  vodGroup?: unknown;
 }
 
 /**
@@ -53,6 +57,10 @@ export function normalizeUrl(raw: unknown, trimTrailingSlash: boolean): string |
 
 export function optionalString(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+export function sourceGroupLabel(item: { vodGroup?: unknown; group?: unknown; groupName?: unknown }): string | undefined {
+  return (optionalString(item.vodGroup) ?? optionalString(item.group) ?? optionalString(item.groupName))?.slice(0, 160);
 }
 
 export function hostnameOf(url: string): string {
@@ -85,11 +93,15 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
   // 先去重再截断：上限按去重后的有效条目计，前段重复不挤占名额
   const seenVod = new Set<string>();
   const sources: SourceListPayload['sources'] = [];
+  let duplicates = 0;
   for (const s of rawVod) {
-    if (sources.length >= MAX_VOD_SOURCES) break;
     const url = normalizeUrl(s?.url, true);
-    if (!url || seenVod.has(url)) continue;
-    seenVod.add(url);
+    if (!url) continue;
+    const identity = sourceIdentity(url);
+    if (seenVod.has(identity)) { duplicates++; continue; }
+    if (sources.length >= MAX_VOD_SOURCES) continue;
+    seenVod.add(identity);
+    const vodGroup = sourceGroupLabel(s);
     sources.push({
       name: optionalString(s?.name) || hostnameOf(url),
       url,
@@ -98,6 +110,7 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
       ...(s?.scope === 'anime' ? { scope: 'anime' as const } : {}),
       ...(typeof s?.preferred === 'boolean' ? { preferred: s.preferred } : {}),
       ...(typeof s?.enabled === 'boolean' ? { enabled: s.enabled } : {}),
+      ...(vodGroup ? { vodGroup } : {}),
     });
   }
 
@@ -118,5 +131,5 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
 
   const name = asObject ? optionalString(asObject.name) : undefined;
 
-  return { name, sources, liveSources };
+  return { name, sources, liveSources, ...(duplicates ? { duplicates } : {}) };
 }

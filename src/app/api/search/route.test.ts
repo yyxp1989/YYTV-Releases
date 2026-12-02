@@ -145,7 +145,7 @@ describe('POST /api/search', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it.each([true, false])('逐源、最终与缓存结果使用相同过滤规则（成人过滤：%s）', async (filterAdult) => {
+  it.each([true, false])('普通搜索逐源、最终与缓存结果均隔离成人条目（旧过滤参数：%s）', async (filterAdult) => {
     const sources: SourceConfig[] = [
       { key: 'good', name: '有效源', url: `https://cms.example.com/consistent-${filterAdult}` },
       { key: 'bad', name: '失败源', url: `https://cms.example.com/failed-${filterAdult}` },
@@ -167,7 +167,7 @@ describe('POST /api/search', () => {
     const good = events.find((event) => event.type === 'source' && event.sourceKey === 'good');
     const failed = events.find((event) => event.type === 'source' && event.sourceKey === 'bad');
     const done = events.find((event) => event.type === 'done');
-    const ids = filterAdult ? ['1'] : ['1', '4'];
+    const ids = ['1'];
     expect(good?.list.map((item) => item.vodId)).toEqual(ids);
     expect(good).toMatchObject({ type: 'source', sourceKey: 'good', ok: true, ms: expect.any(Number) });
     expect(failed).toMatchObject({ type: 'source', sourceKey: 'bad', ok: false, list: [], error: 'HTTP 500' });
@@ -325,4 +325,28 @@ it('honors configurable priorities for movie and TV, and does not reuse the cach
     expect(second).not.toContain('"sourceKey":"b"');
     expect(fetch.mock.calls).toHaveLength(2);
   }
+});
+
+it('reads adult category IDs on a mixed source and excludes its regular rows from search and browse', async () => {
+  const mixed = { key: 'scope-mixed', name: '综合源', url: 'https://cms.example.com/scope-mixed', vodKinds: ['movie'],
+    adultCatalog: { ids: ['31'], names: [] } };
+  const adultOnly = { key: 'scope-adult', name: '分类源', url: 'https://cms.example.com/scope-adult', adultOnly: true };
+  const ordinary = { key: 'scope-regular', name: '普通源', url: 'https://cms.example.com/scope-regular', vodKinds: ['movie'] };
+  const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('scope-adult')) return new Response(cmsList([{ vod_id: 3, vod_name: '验收条目' }]));
+    const ordinaryRow = { vod_id: 1, vod_name: '验收条目', type_id: 11, type_name: '普通分类' };
+    const adultRow = { vod_id: 2, vod_name: '验收条目', type_id: 31, type_name: '短剧' };
+    return new Response(cmsList(url.pathname.endsWith('scope-mixed') ? [ordinaryRow, adultRow] : [ordinaryRow]));
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+  const sources = [ordinary, mixed, adultOnly];
+  const request = (body: Record<string, unknown>) => POST(makeRequest({ sources, ...body })).then(result => result.json() as Promise<SearchResponse>);
+  expect((await request({ wd: '', kind: 'adult', browsePage: 2 })).list.map(row => row.vodId).sort()).toEqual(['2', '3']);
+  const browsed = fetchSpy.mock.calls.map(([input]) => new URL(String(input)));
+  expect(browsed.every(url => url.searchParams.get('pg') === '2' && !url.searchParams.has('wd'))).toBe(true);
+  expect(browsed.find(url => url.pathname.endsWith('scope-mixed'))?.searchParams.get('t')).toBe('31');
+  expect(browsed.some(url => url.pathname.endsWith('scope-regular'))).toBe(false);
+  expect((await request({ wd: '验收条目', kind: 'adult' })).list.map(row => row.vodId).sort()).toEqual(['2', '3']);
+  expect((await request({ wd: '验收条目', kind: 'movie' })).list.map(row => row.vodId)).toEqual(['1', '1']);
 });

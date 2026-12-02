@@ -10,6 +10,8 @@ vi.mock('./db', () => ({
 
 import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, SOURCE_DISABLE_LADDER, subKeyPrefix, useAppStore } from './store';
 import type { SourceConfig } from './types';
+import { sourceCheckFingerprint, sourceIdentity } from './source-policy';
+import { manualVodTags, sourceVodTags } from './vod-source-tags';
 
 const store = () => useAppStore.getState();
 
@@ -38,6 +40,33 @@ beforeEach(() => {
     liveRecent: [],
     yellowFilter: false,
     skipMarks: {},
+    sourceChecks: {},
+    vodSourceTags: { names: [], assignments: {} },
+  });
+});
+
+describe('点播源手工分类', () => {
+  it('stores custom labels by canonical address, retaining them across subscription refresh and new category evidence', () => {
+    const subscription = 'https://feed.example/sources.json';
+    const [row] = list(['https://a.example/api']);
+    store().addSubscription(subscription);
+    store().applySubscriptionSources(subscription, [row], true);
+    const url = sourceIdentity(row.url);
+    useAppStore.setState({ vodSourceTags: { names: [], assignments: { [url]: 'tv' } } });
+    expect(manualVodTags(store().vodSourceTags, url)).toEqual(['tv']);
+    store().saveVodSourceTags({ [url]: ['tv', 'custom:纪录片精选', 'tv'], 'https://missing.example': ['movie'] }, [' 纪录片精选 ', '纪录片精选', '电影']);
+    expect(store().vodSourceTags).toEqual({ names: ['纪录片精选'], assignments: { [url]: 'tv' }, additionalAssignments: { [url]: ['custom:纪录片精选'] } });
+    store().applySubscriptionSources(subscription, [{ ...row, url: row.url + '/#list', name: '新名字' }], true);
+    const [updated] = store().customAPIs;
+    const check = { status: 'playable', ms: 12, checkedAt: 100, fingerprint: sourceCheckFingerprint(updated),
+      categories: [{ kind: 'movie', name: '纪录片' }] } as const;
+    store().recordSourceChecks({ [updated.key]: { ...check, categories: [...check.categories] } });
+    expect([...sourceVodTags(updated, store().sourceChecks[updated.key], manualVodTags(store().vodSourceTags, url))]).toEqual(['tv', 'custom:纪录片精选', 'movie']);
+    expect(useAppStore.persist.getOptions().partialize!(store())).toMatchObject({ vodSourceTags: store().vodSourceTags });
+    store().saveVodSourceTags({ [url]: ['custom:纪录片精选'] }, []);
+    expect(manualVodTags(store().vodSourceTags, url)).toEqual(['custom:纪录片精选']);
+    store().saveVodSourceTags({ [url]: [] }, []);
+    expect(store().vodSourceTags).toEqual({ names: ['纪录片精选'], assignments: {}, additionalAssignments: {} });
   });
 });
 
@@ -80,6 +109,86 @@ describe('subKeyPrefix / keyBelongsToSubscription', () => {
 });
 
 describe('订阅同步的 store 语义', () => {
+  it('disables only one imported section without changing individual selection and keeps the switch after updates', () => {
+    const url = 'https://feed.example/grouped.json';
+    const [a, b] = list(['https://a.example/api', 'https://b.example/api']);
+    store().addSubscription(url);
+    store().applySubscriptionSources(url, [{ ...a, vodGroup: '综合一' }, { ...b, vodGroup: '综合二' }], true);
+    const [first, second] = store().customAPIs;
+    store().setVodGroupEnabled(url, '综合一', false);
+    expect(isInDisabledSubscription(store(), first.key)).toBe(true);
+    expect(isInDisabledSubscription(store(), second.key)).toBe(false);
+    expect(store().selectedKeys).toEqual([first.key, second.key]);
+    store().applySubscriptionSources(url, [{ ...a, name: '同源新名字', vodGroup: '综合一' }, { ...b, vodGroup: '综合二' }], true);
+    expect(isInDisabledSubscription(store(), first.key)).toBe(true);
+    store().setVodGroupEnabled(url, '综合一', true);
+    expect(isInDisabledSubscription(store(), first.key)).toBe(false);
+    expect(store().selectedKeys).toEqual([first.key, second.key]);
+  });
+
+  it('reviewed updates preserve flags and roll back source identities with their category evidence', () => {
+    const url = 'https://feed.example/list.json';
+    const original = list(['https://keep.example/api', 'https://remove.example/api']);
+    store().addSubscription(url, '样本订阅');
+    store().applySubscriptionSources(url, original, true);
+    const [kept, removed] = store().customAPIs;
+    store().toggleSourceSelected(kept.key);
+    store().setSourcePreferred(kept.key, true);
+    store().recordSourceChecks({ [removed.key]: { status: 'playable', ms: 22, checkedAt: 100, fingerprint: sourceCheckFingerprint(removed), categories: [{ name: '韩剧', kind: 'tv' }] } });
+    const added = { name: '新源', url: 'https://new.example/api', enabled: false };
+    store().applySubscriptionSources(url, [{ ...original[0], name: '改名' }, added], true);
+    store().recordSourceChecks({});
+    expect(store().selectedKeys).toEqual([]);
+    expect(store().sourcePreferences['https://keep.example/api']).toBe(true);
+    expect(store().restorePreviousSubscriptionVod(url)).toBe(true);
+    expect(store().customAPIs.map(row => [row.key, row.name])).toEqual([[kept.key, kept.name], [removed.key, removed.name]]);
+    expect(store().selectedKeys).toEqual([removed.key]);
+    expect(store().sourceChecks[removed.key].categories).toEqual([{ name: '韩剧', kind: 'tv' }]);
+  });
+
+  it('keeps removed subscription entries disabled until the user explicitly imports them again', () => {
+    const url = 'https://feed.example/list.json';
+    const original = list(['https://delete.example/api', 'https://keep.example/api']);
+    store().addSubscription(url);
+    store().applySubscriptionSources(url, original);
+    const [removed, kept] = store().customAPIs;
+    expect(store().removeCustomApis([removed.key])).toBe(1);
+    store().applySubscriptionSources(url, original);
+    expect(store().customAPIs.map(row => row.key)).toEqual([kept.key]);
+    store().applySubscriptionSources(url, original, true);
+    expect(store().customAPIs).toHaveLength(2);
+    expect(store().customAPIs[0].key).not.toBe(removed.key);
+  });
+
+  it('removes only the local group and its exclusively owned live sources', () => {
+    const local = 'local:imported-file', other = 'https://other.example/sources.json';
+    store().addSubscription(local, '本地文件', true);
+    store().applySubscriptionSources(local, list(['https://vod.example/api']));
+    store().addLiveSubscription('https://manual.example/list.m3u');
+    store().applySubscriptionLive(local, [{ url: 'https://private.example/list.m3u', name: '专属' }, { url: 'https://share.example/list.m3u', name: '共享' }]);
+    store().applySubscriptionLive(other, [{ url: 'https://share.example/list.m3u', name: '共享' }]);
+    store().removeSubscription(local);
+    expect(store().customAPIs).toEqual([]);
+    expect(store().liveSubscriptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ url: 'https://manual.example/list.m3u', fromSubscriptions: [] }),
+      expect.objectContaining({ url: 'https://share.example/list.m3u', fromSubscriptions: [other] }),
+    ]));
+    expect(store().liveSubscriptions).toHaveLength(2);
+  });
+
+  it('retains confirmed categories after a transient failure, but invalidates checks when the endpoint changes', () => {
+    const source = { key: 'local', name: '手动源', url: 'https://catalog.example/api' };
+    store().addCustomApi(source);
+    const fingerprint = sourceCheckFingerprint(source);
+    store().recordSourceChecks({ local: { status: 'playable', checkedAt: 10, ms: 15, fingerprint, categories: [{ name: '日剧', kind: 'tv' }] } });
+    store().recordSourceChecks({ local: { status: 'unreachable', checkedAt: 20, ms: 0, fingerprint } });
+    expect(store().sourceChecks.local).toMatchObject({ status: 'unreachable', categories: [{ name: '日剧', kind: 'tv' }] });
+    expect(store().sourceHealth.local).toBeUndefined();
+    store().updateCustomApi('local', { url: 'https://changed.example/api' });
+    store().recordSourceChecks({ local: { status: 'playable', checkedAt: 30, ms: 15, fingerprint } });
+    expect(store().sourceChecks.local).toBeUndefined();
+  });
+
   it('同步导入点播源并自动勾选；再次同步整体替换', () => {
     const url = 'https://a.example.com/list.json';
     expect(store().applySubscriptionSources(url, list(['https://x/api.php/provide/vod', 'https://y/api.php/provide/vod']))).toBe(2);

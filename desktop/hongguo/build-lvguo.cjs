@@ -3,8 +3,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 
-const revision = '040333b176a60f9703972c4e2295963b54d5a31c';
-const sha256 = 'bdb7f0c351328559647e6d6ee56e213e9ab538be6262374d220eb01c7357e982';
+const revision = '98e13a601012d70a87ef0aaf409e4c25f727148d';
+const sha256 = 'f417db39beeed747d585353cc3d273d267485072df645be91f216e72011c6e7c';
 const url = `https://codeload.github.com/Amor5207/lvguo-core/tar.gz/${revision}`;
 const root = path.resolve(__dirname, '../..');
 const work = path.join(root, '.desktop/lvguo-core-build');
@@ -117,13 +117,9 @@ async function buildLvguo() {
         }
         let title = jstr(&vd["series_title"]);
         let mut intro`],
-      ['                Err(e) => last_err = Some(e),\n            }\n        }\n\n        Err(last_err.unwrap_or_else(|| "本集暂时无法播放',
+      ['                Err(e) => failures.push(format!("{route}: {e}")),',
         `                Err(e) if [401, 403, 429].iter().any(|status| e.contains(&format!("HTTP {status}"))) => return Err(e),
-                Err(e) => last_err = Some(e),
-            }
-        }
-
-        Err(last_err.unwrap_or_else(|| "本集暂时无法播放`],
+                Err(e) => failures.push(format!("{route}: {e}")),`],
     ]);
     await patch(directory, 'media_server.rs', [
       ['impl MediaServer {', `static YYTV_LOCAL: std::sync::LazyLock<Mutex<HashMap<u64, (String, Instant)>>> =

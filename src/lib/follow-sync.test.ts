@@ -6,12 +6,20 @@ import { enqueueFollowChecks, followSync } from './follow-sync';
 import { followId, followTitleKey, waitingAvailability, type FollowEntry } from './following';
 
 vi.mock('./client-api', () => ({ api: { search: vi.fn(), detail: vi.fn(), followEpisodes: vi.fn() } }));
-vi.mock('./store', () => ({
-  useAppStore: { getState: () => ({ selectedKeys: ['qa'], yellowFilter: false }) },
-  resolveSource: () => ({ key: 'qa', name: 'QA', url: 'https://cms.example/api' }),
-  isSourceDisabled: () => false,
-  isInDisabledSubscription: () => false,
-}));
+vi.mock('./store', async importOriginal => {
+  const actual = await importOriginal<typeof import('./store')>();
+  const customAPIs = [
+    { key: 'movie-source', name: '电影源', url: 'https://movie.example/api' },
+    { key: 'tv-source', name: '剧集源', url: 'https://tv.example/api' },
+    { key: 'anime-source', name: '动漫源', url: 'https://anime.example/api', scope: 'anime' as const },
+  ];
+  return { ...actual, useAppStore: { getState: () => ({
+    customAPIs, envSources: [], subscriptions: [], selectedKeys: customAPIs.map(source => source.key), yellowFilter: false,
+    vodSourceBindings: { movie: ['movie'], tv: ['tv'], anime: ['anime'] },
+    vodSourceTags: { names: [], assignments: { 'https://movie.example/api': 'movie', 'https://tv.example/api': 'tv' } },
+  }) } };
+});
+
 
 const follow = (title: string, patch: Partial<FollowEntry> = {}): FollowEntry => ({
   id: followId({ title, year: '2026' }), title, titleKey: followTitleKey(title), year: '2026', kind: 'tv',
@@ -34,6 +42,8 @@ it('automatically checks updating, waiting and preview entries while skipping ev
   expect((await db.follows.get(completed.id))?.checkedAt).toBe(123);
   expect((await db.follows.get(movie.id))?.checkedAt).toBe(123);
   expect(vi.mocked(api.followEpisodes).mock.calls.map(call => call[0].title)).toEqual(['连载动漫']);
+  expect(vi.mocked(api.search).mock.calls.map(([title, sources]) => [title, sources.map(source => source.key)]))
+    .toEqual(expect.arrayContaining([['连载动漫', ['anime-source']], ['待上映电影', ['movie-source']]]));
   expect(api.detail).not.toHaveBeenCalled();
   expect(followSync.status().running).toBe(false);
 });

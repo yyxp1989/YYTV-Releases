@@ -886,6 +886,8 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .media-rail:focus-
 /* Actor filmographies reuse the cinema poster cards and continuous browsing. */
 .actor-work-filters { display:flex; flex-wrap:wrap; gap:10px; margin:20px 0 24px; }
 .actor-work-filters button { min-width:78px; font-size:16px; }
+.adult-catalog-filters [aria-pressed="true"] { color: #fff; background: #0876e8; border-color: #168bff; }
+.adult-catalog-filters [aria-pressed="true"]:hover { background: #006bdb; }
 .actor-work-filters .btn-primary { background:#168bff; border-color:#168bff; }
 .actor-work-filters .btn-primary:hover { background:#0876e8; }
 .actor-search-notice { margin:0 0 22px; padding:12px 16px; border-left:3px solid #168bff; background:rgba(22,139,255,.09); color:var(--text-muted); font-size:14px; line-height:1.7; }

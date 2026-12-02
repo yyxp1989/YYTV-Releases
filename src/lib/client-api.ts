@@ -1,7 +1,7 @@
 'use client';
 import { isAnimeEpisodeReference, isAnimeOnlySource, sourcesForKind, type SourceMediaKind } from './source-policy';
 import type { SyncRequest, SyncResponse } from './user-sync-model';
-import type { PlaybackProbe } from './types';
+import type { PlaybackProbe, SourceCheckResult, SourceCheckTarget } from './types';
 import type { CatalogFilters, CatalogResponse, BangumiScheduleResponse, MonthlyAnimeResponse, RatingResponse, RecommendItem, RecommendKind } from './recommend-catalog';
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
@@ -118,7 +118,7 @@ export const api = {
     const body = JSON.stringify(data);
     return request<SyncResponse>('/api/user-state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(15000), keepalive: new TextEncoder().encode(body).byteLength < 50000 });
   },
-  resolvePlayback: (url: string, signal?: AbortSignal, kind?: SourceMediaKind, fresh = false): Promise<string> => isAnimeEpisodeReference(url) ? request<{ url: string }>('/api/playback/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, kind, fresh }), signal }).then(result => result.url) : Promise.resolve(url),
+  resolvePlayback: (url: string, signal?: AbortSignal, kind?: SourceMediaKind, fresh = false): Promise<string> => isAnimeEpisodeReference(url) ? request<{ url: string }>('/api/playback/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, kind: kind === 'adult' ? 'anime' : kind, fresh }), signal }).then(result => result.url) : Promise.resolve(url),
   playbackProbe: (url: string, signal?: AbortSignal, requireDuration = false) => request<PlaybackProbe>('/api/playback/probe', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, requireDuration }), signal,
   }),
@@ -160,6 +160,12 @@ export const api = {
     }
     return searchStream(wd, sources, filterAdult, onSource, signal, kind, includeBackups);
   },
+
+  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal) =>
+    request<SearchResponse>('/api/search', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page }), signal,
+    }),
 
   detail: (id: string, source: SourceConfig, signal?: AbortSignal, kind?: SourceMediaKind, fresh = false) => {
     const sp = new URLSearchParams({ id, source: JSON.stringify(source) });
@@ -267,21 +273,20 @@ export const api = {
     }
   },
 
-  /** 点播源探活：以搜索 "test" 的耗时与结果量衡量可用性 */
-  testSource: (url: string) =>
-    request<{ ok: boolean; ms: number; count?: number; error?: string }>('/api/source/test', {
+  testSource: (source: SourceCheckTarget, signal?: AbortSignal) =>
+    request<SourceCheckResult>('/api/source/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(source), signal,
     }),
 
   /** 拉取远程数据源订阅（自动识别 LibreTV-SourceList JSON 与 TVBOX 配置 JSON） */
-  parseSourceFile: (content: string) => request<SourceListPayload>('/api/source-list', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: content,
+  parseSourceFile: (content: string, signal?: AbortSignal) => request<SourceListPayload>('/api/source-list', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: content, signal,
   }),
-  fetchSourceList: (url: string) => {
+  fetchSourceList: (url: string, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ url });
-    return request<SourceListPayload>(`/api/source-list?${sp.toString()}`);
+    return request<SourceListPayload>(`/api/source-list?${sp.toString()}`, { signal });
   },
 
   /** 把源列表发布到公开粘贴板换回订阅链接（走服务端代理：绕开 CORS，且目标域名固定不可控） */

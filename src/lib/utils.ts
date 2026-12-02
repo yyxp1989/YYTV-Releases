@@ -108,7 +108,7 @@ export function buildWatchUrl(params: {
   episodeUrl?: string;
   sourceUrl?: string;
   detail?: string;
-  kind?: FollowKind;
+  kind?: FollowKind | 'adult';
   year?: string;
 }): string {
   const sp = new URLSearchParams();

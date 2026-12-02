@@ -1,4 +1,5 @@
 'use client';
+import { useVodSources } from './use-vod-sources';
 import { lockBodyScroll } from '@/lib/body-scroll-lock';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
@@ -14,7 +15,7 @@ import { useToast } from '@/components/toast';
 import { db, listManualWatches, updateShared } from '@/lib/db';
 import { availabilityText, filterFollowingEntries, followCategory, followMatches, followTab, type FollowIdentity, type FollowKind, type FollowEntry } from '@/lib/following';
 import { manualWatchKey, type ManualWatch } from '@/lib/manual-watched';
-import { enqueueFollowChecks, followSources, followSync } from '@/lib/follow-sync';
+import { enqueueFollowChecks, followSync } from '@/lib/follow-sync';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { knownMediaKind } from '@/lib/history-catalog';
 import { api } from '@/lib/client-api';
@@ -183,9 +184,7 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
   const [resuming, setResuming] = useState(''); const resumeAbort = useRef<AbortController | null>(null); const router = useRouter();
   useEffect(() => () => resumeAbort.current?.abort(), []);
   const mode = useAppStore((state) => state.imageProxyMode), proxy = useAppStore((state) => state.customImageProxy);
-  const customAPIs = useAppStore((state) => state.customAPIs), envSources = useAppStore((state) => state.envSources), selectedKeys = useAppStore((state) => state.selectedKeys), sourceHealth = useAppStore((state) => state.sourceHealth), subscriptions = useAppStore((state) => state.subscriptions);
-  const sourcePreferences = useAppStore((state) => state.sourcePreferences);
-  const sources = useMemo(() => followSources({ customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, sourcePreferences }), [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions, sourcePreferences]);
+  const sources = useVodSources();
   useSyncExternalStore(followSync.subscribe, followSync.snapshot, () => 0); const status = followSync.status(); const { toast } = useToast();
   const visible = useMemo(() => category === 'shortDrama' || category === 'books' ? [] : filterFollowingEntries(entries || [], { category, onlyUpdates, query }), [entries, category, onlyUpdates, query]);
   const watched = isShortDrama ? shortDramaWatched.data || [] : (manualWatches || []).filter(mark => (mark.kind || 'unknown') === category);

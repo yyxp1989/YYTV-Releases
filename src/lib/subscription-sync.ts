@@ -39,12 +39,12 @@ export async function syncSourceSubscription(rawUrl: string): Promise<Subscripti
 }
 
 /** Apply an already reviewed payload without fetching a possibly changed remote file again. */
-export function applySourceSubscription(rawUrl: string, payload: SourceListPayload): SubscriptionSyncResult {
+export function applySourceSubscription(rawUrl: string, payload: SourceListPayload, reviewed = false, local = false): SubscriptionSyncResult {
   const url = normalizeSubscriptionUrl(rawUrl);
   const { name, sources, liveSources, stats } = payload;
-  if (!sources.length && !liveSources.length) throw new Error('订阅内容为空');
   const store = useAppStore.getState();
-  const vodCount = store.applySubscriptionSources(url, sources);
+  if (!sources.length && !liveSources.length && !(reviewed && store.subscriptions.some(sub => sub.url === url))) throw new Error('订阅内容为空');
+  const vodCount = store.applySubscriptionSources(url, sources, reviewed);
   const liveCount = store.applySubscriptionLive(url, liveSources);
   // 仅对本订阅引用的直播源记录同步时间（多归属：共享源也会被标记为新鲜，
   // 但名称/EPG 由 store 的「首次导入为准、缺失补齐」语义保护，不会被本订阅覆盖）
@@ -56,7 +56,7 @@ export function applySourceSubscription(rawUrl: string, payload: SourceListPaylo
   for (const s of liveSources) {
     if (importedLiveUrls.has(s.url)) store.markLiveSynced(s.url, s.name, s.epg);
   }
-  store.addSubscription(url, name);
+  store.addSubscription(url, name, local);
   store.markSubscriptionSynced(url, name, { vod: vodCount, live: liveCount });
   return { name, vodCount, liveCount, stats };
 }

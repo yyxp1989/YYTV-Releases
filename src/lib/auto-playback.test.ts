@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from './client-api';
 import { useAppStore } from './store';
+import { DEFAULT_VOD_SOURCE_BINDINGS } from './vod-source-tags';
 import { canResume, choosePlayback, comparePlayback, matchEpisode, savePlaybackContext, loadPlaybackContext } from './auto-playback';
 import type { PlaybackProbe, SearchResultItem, VideoDetail } from './types';
 vi.mock('./client-api', () => ({ api: { detail: vi.fn(), playbackProbe: vi.fn() } }));
 const detail = (labels: string[], title = '测试影片'): VideoDetail => ({ episodes: labels.map((_, i) => `https://cdn.example/${i}.m3u8`), episodeLabels: labels, videoInfo: { title, sourceKey: 's', sourceName: 's' } });
 const film = detail(['正片']);
 const candidate = (id: string): SearchResultItem => ({ name: '测试影片', sourceKey: id, sourceName: id, vodId: id, sourceUrl: `https://${id}.example/api` });
-afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); useAppStore.setState({ qualityMap: {}, envSources: [], customAPIs: [], sourcePreferences: {}, selectedKeys: [] }); });
+afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); useAppStore.setState({ qualityMap: {}, envSources: [], customAPIs: [], sourcePreferences: {}, selectedKeys: [], vodSourceBindings: DEFAULT_VOD_SOURCE_BINDINGS, vodSourceTags: { names: [], assignments: {} } }); });
 it('stores distinct automatic-playback contexts on LAN HTTP without randomUUID', () => {
   const values = new Map<string, string>();
   vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
@@ -98,7 +99,8 @@ it('prefers the two default anime providers before a faster/higher-resolution ge
 });
 it('uses general anime backups only after the preferred providers fail', async () => {
   const primary={...candidate('anime-primary'),sourceUrl:'https://api.xifanacg.com'},backup=candidate('general-backup');
-  useAppStore.setState({ envSources: [{ key: primary.sourceKey, name: primary.sourceName, url: primary.sourceUrl, preferred: true }] });
+  useAppStore.setState({ envSources: [{ key: primary.sourceKey, name: primary.sourceName, url: primary.sourceUrl, preferred: true }],
+    vodSourceTags: { names: [], assignments: { [backup.sourceUrl!]: 'anime' } } });
   vi.mocked(api.detail).mockImplementation(async(_id,source)=>{if(source.url.includes('xifan'))throw new Error('unavailable');return film;});
   vi.mocked(api.playbackProbe).mockResolvedValue({playable:true,height:1080,latencyMs:50});
   const result=await choosePlayback([primary,backup],{index:0,count:1},{kind:'anime',graceMs:0});
@@ -106,7 +108,8 @@ it('uses general anime backups only after the preferred providers fail', async (
 });
 it.each(['movie', 'tv', 'anime'] as const)('selects a user-preferred general source for %s', async kind => {
   const preferred = candidate(`preferred-${kind}`), backup = candidate(`ordinary-${kind}`);
-  useAppStore.setState({ customAPIs: [{ key: preferred.sourceKey, name: preferred.sourceName, url: preferred.sourceUrl! }] });
+  useAppStore.setState({ customAPIs: [{ key: preferred.sourceKey, name: preferred.sourceName, url: preferred.sourceUrl! }],
+    vodSourceTags: { names: [], assignments: { [preferred.sourceUrl!]: kind } } });
   useAppStore.getState().setSourcePreferred(preferred.sourceKey, true);
   vi.mocked(api.detail).mockResolvedValue(film);
   vi.mocked(api.playbackProbe).mockResolvedValue({ playable: true, height: 1080 });
@@ -115,11 +118,24 @@ it.each(['movie', 'tv', 'anime'] as const)('selects a user-preferred general sou
 });
 it('cancels a default anime preference and permits a different user-preferred source to take precedence', async () => {
   const old = { ...candidate('old-default'), sourceUrl: 'https://www.2kdm.com' }, chosen = candidate('chosen');
-  useAppStore.setState({ envSources: [{ key: old.sourceKey, name: old.sourceName, url: old.sourceUrl, preferred: true }, { key: chosen.sourceKey, name: chosen.sourceName, url: chosen.sourceUrl! }] });
+  useAppStore.setState({ envSources: [{ key: old.sourceKey, name: old.sourceName, url: old.sourceUrl, preferred: true }, { key: chosen.sourceKey, name: chosen.sourceName, url: chosen.sourceUrl! }],
+    vodSourceTags: { names: [], assignments: { [chosen.sourceUrl!]: 'anime' } } });
   useAppStore.getState().setSourcePreferred(old.sourceKey, false);
   useAppStore.getState().setSourcePreferred(chosen.sourceKey, true);
   vi.mocked(api.detail).mockResolvedValue(film);
   vi.mocked(api.playbackProbe).mockResolvedValue({ playable: true, height: 1080 });
   expect((await choosePlayback([old, chosen], { index: 0, count: 1 }, { kind: 'anime', graceMs: 0 })).item).toEqual(chosen);
   expect(api.detail).toHaveBeenCalledTimes(1);
+});
+
+it('skips an out-of-category preferred result when selecting playback', async () => {
+  const movie = candidate('bound-movie'), tv = candidate('bound-tv');
+  useAppStore.setState({
+    customAPIs: [{ key: tv.sourceKey, name: tv.sourceName, url: tv.sourceUrl!, preferred: true }],
+    vodSourceTags: { names: [], assignments: { [movie.sourceUrl!]: 'movie', [tv.sourceUrl!]: 'tv' } },
+  });
+  vi.mocked(api.detail).mockResolvedValue(film);
+  vi.mocked(api.playbackProbe).mockResolvedValue({ playable: true });
+  expect((await choosePlayback([tv, movie], { index: 0, count: 1 }, { kind: 'movie', graceMs: 0 })).item).toEqual(movie);
+  expect(vi.mocked(api.detail).mock.calls.map(([id]) => id)).toEqual([movie.vodId]);
 });
