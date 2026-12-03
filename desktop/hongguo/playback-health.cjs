@@ -34,4 +34,14 @@ function createPlaybackHealthMonitor() {
   };
 }
 
-module.exports = { createPlaybackHealthMonitor };
+function coreMediaRecovery({ code, quality, automatic, qualityIndex, denied, online, recovery }) {
+  if (![2, 3, 4].includes(code) || denied || !online) return;
+  // Chromium can report a failed opening Range as a format error. Reconnect before downgrading in that case.
+  const shouldDowngrade = code === 3 || (code === 4 && recovery.reconnect);
+  if (shouldDowngrade && automatic && quality === '1080p' && qualityIndex === 0 && !recovery.downgraded) {
+    return 'downgraded';
+  }
+  if (!recovery.reconnect) return 'reconnect';
+}
+
+module.exports = { createPlaybackHealthMonitor, coreMediaRecovery };

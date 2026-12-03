@@ -138,7 +138,7 @@ export type HongguoBridge = {
   topic: [{ id: string; tag: string; page: number }, HongguoList];
   playlist: [{ enabled?: boolean; add?: HongguoCard; remove?: string }, HongguoPlaylist];
   'playback-prefs': [Partial<HongguoPlaybackPrefs>, HongguoPlaybackPrefs];
-  play: [{ id: string; episode?: number; account?: boolean }, true];
+  play: [{ id: string; episode?: number; account?: boolean; recommendation?: boolean }, true];
   history: [{ account: boolean; force?: boolean }, HongguoList];
   'history-episode-total': [{ id: string }, number | null];
   progress: [undefined, HongguoProgressIndex];

@@ -139,3 +139,45 @@ test('switching accounts aborts an old read and rate limiting postpones another 
   await f.sync.flush();
   assert.equal(reads, 2);
 });
+
+test('recommendations only report after five actually watched distinct episodes of the same series', async t => {
+  const { sync, sent, options } = await fixture(t);
+  sync.setAccount('11', 1);
+  const sender = {};
+  const show = {
+    ...series, episodes: [15, 21, 27, 32, 39, 42].map(index => ({ vid: String(100 + index), vid_index: index })),
+  };
+  const watch = (target, index, played = 4) => sync.capture(sender, target, index, 28, {
+    yytvWatchId: watchA, yytvWatchStart: true, yytvPlayedSeconds: played,
+  }, 'recommendation');
+  for (const index of [15, 21, 27, 32, 15, 21]) watch(show, index);
+  watch({ ...show, series_id: '123' }, 39);
+  watch(show, 39, 0); // Resuming at 28 seconds is not new viewing.
+  watch(show, 42, 2.99);
+  await sync.flush();
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await fs.readdir(options.directory), [], 'no pending upload below the threshold');
+
+  sync.capture(sender, show, 42, 29, { yytvWatchId: watchA, yytvPlayedSeconds: 4 }, 'regular');
+  await sync.flush();
+  assert.equal(sent.length, 1, 'an existing watch keeps its recommendation origin');
+  assert.deepEqual(sent[0][1].map(({ seriesId, index, positionMs }) => [seriesId, index, positionMs]), [[show.series_id, 42, 29000]]);
+});
+
+test('recommendation viewing does not carry across accounts and does not gate ordinary playback', async t => {
+  const { sync, sent } = await fixture(t);
+  const sender = {};
+  const show = { ...series, episodes: [1, 2, 3, 4, 5].map(index => ({ vid: String(100 + index), vid_index: index })) };
+  const watch = (index, origin = 'recommendation') => sync.capture(sender, show, index, 20, {
+    yytvWatchId: watchB, yytvWatchStart: true, yytvPlayedSeconds: 8,
+  }, origin);
+  sync.setAccount('11', 1);
+  for (const index of [1, 2, 3, 4]) watch(index);
+  sync.setAccount('22', 2);
+  watch(5);
+  await sync.flush();
+  assert.equal(sent.length, 0);
+  watch(1, 'regular');
+  await sync.flush();
+  assert.deepEqual(sent.map(([account, rows]) => [account, rows[0].index]), [['22', 1]]);
+});

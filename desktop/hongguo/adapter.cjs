@@ -6,14 +6,14 @@ const { promisify } = require('node:util');
 const { Script } = require('node:vm');
 const { inspectZip } = require('../update-manifest.cjs');
 const { groups } = require('./rankings.json');
-const { createPlaybackHealthMonitor } = require('./playback-health.cjs');
+const { coreMediaRecovery, createPlaybackHealthMonitor } = require('./playback-health.cjs');
 const { PROTOCOL } = require('../hongguo-bridge.cjs');
 
 const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 66;
+const ADAPTER_REVISION = 68;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -1063,8 +1063,10 @@ function adaptAccountProgressRenderer(source) {
   return replace(source, save, `(() => {
     const ended = ${ended};
     if (ended && ${media}.yytvFinishedWrite) return;
+    const played = ${media}.element.played;
     const write = window.electronAPI.savePlaybackPosition(${media}.seriesId, ${media}.vidIndex, ${seconds}, {
       duration: ${media}.element.duration, ended,
+      yytvPlayedSeconds: Array.from({ length: played.length }, (_, index) => played.end(index) - played.start(index)).reduce((sum, seconds) => sum + seconds, 0),
       yytvWatchStart: !${media}.yytvWatchId,
       yytvWatchId: ${media}.yytvWatchId ||= crypto.randomUUID(),
     });
@@ -1460,7 +1462,9 @@ function adaptCachedHandoff(source) {
   }
   ${sourceIntent}`);
   source = replace(source, begin, begin + `
-    ${request}.yytvEpisodeHandoff = yytvChangingEpisode;
+    ${request}.yytvEpisode = ${target};
+    ${request}.yytvRecovery = yytvRecovery || { reconnect: false, downgraded: false };
+    ${request}.yytvEpisodeHandoff = yytvChangingEpisode || yytvRecovery?.quiet === true;
     ${request}.yytvSeriesId = String(${series});
     ${request}.yytvAutomaticQuality = ${qualities}.length > 1;
     if (yytvChangingEpisode) ${request}.yytvTiming = {
@@ -1495,6 +1499,8 @@ function adaptCachedHandoff(source) {
   source = replace(source, activate, `const yytvTiming = ${request}.yytvTiming;
     ${request}.yytvMediaUrl = ${response}.url;
     ${request}.yytvMediaQuality = ${response}.yytvResolvedQuality || ${request}.playbackQuality;
+    ${request}.yytvCoreMedia = ${response}.yytvCoreMedia === true;
+    ${request}.yytvCoreDenied = false;
     if (yytvTiming) {
       yytvTiming.sourceReady = performance.now();
       yytvTiming.path = ${prefetched} && !yytvRetryPrepared ? "prepared" : "online";
@@ -1540,6 +1546,21 @@ function adaptCachedHandoff(source) {
     String.raw`function ${reconnectName.replaceAll('$','\\$')}\(\)\{var [\w$]+;const [\w$]+=` + '`' + String.raw`\$\{[\w$]+\}:\$\{([\w$]+)\}` + '`', 'g'));
   const [, startOnline, position, loaded, autoplay] = matchRenderer(source, new RegExp(
     String.raw`([\w$]+)\(${selectedIndex.replaceAll('$','\\$')},([\w$]+)\(\),!0,([\w$]+)\.current\?!\3\.current\.element\.paused:([\w$]+)\.current,[\w$]+\),!0\)`, 'g'));
+  const [launch] = matchRenderer(source, new RegExp(
+    String.raw`\b${startOnline.replaceAll('$','\\$')}=[\w$]+\.useCallback\(async\([\w$]+,[\w$]+,[\w$]+=!1,[\w$]+=!0,[\w$]+=0\)=>`, 'g'));
+  source = replace(source, launch, launch.replace('=0)=>', '=0,yytvRecovery)=>'));
+  const [releaseActive, releasedRequest] = matchRenderer(source,
+    /const ([\w$]+)=([\w$]+)\.current;if\(\2\.current=null,\1\)return window\.electronAPI\.releaseOnlinePlay\(\{requestId:\1\.requestId,streamId:\1\.streamId\}\)/g);
+  source = replace(source, releaseActive, releaseActive.replace(';if(', `;clearTimeout(${releasedRequest}?.yytvRetryTimer);if(`));
+  const [reconnect] = matchRenderer(source, new RegExp(
+    String.raw`function ${reconnectName.replaceAll('$','\\$')}\([\w$]*\)\{var [\w$]+;`, 'g'));
+  source = replace(source, reconnect, reconnect + `if (${active}.current?.yytvCoreMedia) return false;`);
+  const [progress, progressEvent, progressRequest] = matchRenderer(source,
+    /onOnlinePlayProgress\(([\w$]+)=>\{const ([\w$]+)=[\w$]+\.current;if\(!\(!\2\|\|\1\.requestId!==\2\.requestId\)\)\{/g);
+  source = replace(source, progress, progress + `if (${progressEvent}.yytvCoreDenied) { ${progressRequest}.yytvCoreDenied = true; return; }`);
+  const [onlineError] = matchRenderer(source,
+    /if\([\w$]+&&\([\w$]+===2\|\|[\w$]+\)\)\{[\w$]+\([\w$]+,"在线播放失败，正在尝试本地文件或下载"\)/g);
+  source = replace(source, onlineError, onlineError.replace('&&', `&&!${active}.current?.yytvCoreMedia&&`));
   source = replace(source, recovery, recovery.replace(`${retryFlag}.current=!${mediaEvent}.currentTarget.paused;`,
     `if (yytvRecoverFailedMedia(${mediaEvent}.currentTarget)) return;
     ${retryFlag}.current = ${loaded}.current?.played ? !${mediaEvent}.currentTarget.paused : ${autoplay}.current;
@@ -1584,7 +1605,33 @@ function adaptCachedHandoff(source) {
   const yytvRecoverFailedMedia = video => {
     const request = ${active}.current;
     const error = video.error?.code;
-    if (!request || video.currentSrc !== request.yytvMediaUrl || ![2, 3, 4].includes(error)) return false;
+    if (!request || video !== ${activeVideo}.current || (video.currentSrc || video.getAttribute("src")) !== request.yytvMediaUrl ||
+        ![2, 3, 4].includes(error)) return false;
+    if (request.yytvCoreMedia) {
+      if (request.yytvRetryTimer) return true;
+      const recovery = request.yytvRecovery;
+      const action = (${coreMediaRecovery.toString()})({ code: error, quality: request.yytvMediaQuality,
+        automatic: request.yytvAutomaticQuality, qualityIndex: request.qualityIndex, denied: request.yytvCoreDenied,
+        online: navigator.onLine !== false, recovery });
+      void window.yytvPlayer.command("playback-failure", {
+        episode: request.yytvEpisode, code: error, quality: request.yytvMediaQuality, action: action || "manual",
+        phase: ${loaded}.current?.played ? "playing" : "startup",
+      }).catch(() => {});
+      if (!action) return false;
+      recovery[action] = true;
+      recovery.quiet = request.yytvEpisodeHandoff;
+      const resume = ${position}();
+      const shouldPlay = ${loaded}.current?.played ? !video.paused : ${autoplay}.current;
+      request.yytvRetryTimer = window.setTimeout(() => {
+        request.yytvRetryTimer = null;
+        if (${active}.current !== request || ${activeVideo}.current !== video) return;
+        if (request.yytvCoreDenied || navigator.onLine === false) { video.dispatchEvent(new Event("error")); return; }
+        if (action === "downgraded") yytvReject1080(request.yytvSeriesId);
+        const qualityIndex = action === "downgraded" ? 1 : request.qualityIndex ?? 0;
+        void ${startOnline}(request.yytvEpisode, resume, true, shouldPlay, qualityIndex, recovery);
+      }, 350);
+      return true;
+    }
     if (error === 3 && request.yytvAutomaticQuality && request.yytvMediaQuality === "1080p" && request.qualityIndex === 0) {
       yytvReject1080(request.yytvSeriesId);
       ${startOnline}(${selectedIndex}, ${position}(), true, ${autoplay}.current, 1);
@@ -1609,7 +1656,7 @@ function adaptCachedHandoff(source) {
     if (promoted.focus) current.focus({ preventScroll: true });
   }, [yytvVideoSlot, ${videoUrl}, ${canPlay}]);
   ${react}.useLayoutEffect(() => {
-    yytvRestartCurrent.current = qualityIndex => ${startOnline}(${selectedIndex}, ${position}(), true, true, qualityIndex);
+    yytvRestartCurrent.current = (qualityIndex, recovery) => ${startOnline}(${selectedIndex}, ${position}(), true, true, qualityIndex, recovery);
   }, [${startOnline}, ${selectedIndex}, ${position}]);
   ${react}.useEffect(() => {
     const current = ${active}.current;
@@ -1618,7 +1665,7 @@ function adaptCachedHandoff(source) {
         current?.yytvMediaUrl !== ${videoUrl}) return;
     const key = current.yytvSeriesId + ":" + current.vid;
     if (yytvHealthRecovery.current?.key !== key) yytvHealthRecovery.current = { key, reconnect: false, downgraded: false };
-    const recovery = yytvHealthRecovery.current;
+    const recovery = current.yytvCoreMedia ? current.yytvRecovery : yytvHealthRecovery.current;
     const inspect = (${createPlaybackHealthMonitor.toString()})();
     const reset = () => inspect();
     const events = ["pause", "seeking", "ratechange"];
@@ -1628,7 +1675,7 @@ function adaptCachedHandoff(source) {
       const owner = video.ownerDocument;
       if (${active}.current !== current || ${activeVideo}.current !== video || video.currentSrc !== ${videoUrl} ||
           media?.element !== video || media.version !== ${mediaVersion}.current || !media.played ||
-          !${autoplay}.current || video.paused || video.seeking || video.ended || video.error ||
+          !${autoplay}.current || video.paused || video.seeking || video.ended || video.error || current.yytvCoreDenied ||
           video.duration - video.currentTime < 0.5 || navigator.onLine === false ||
           (owner.hidden && owner.pictureInPictureElement !== video)) return reset();
       const canDowngrade = current.yytvAutomaticQuality && current.yytvMediaQuality === "1080p" &&
@@ -1640,12 +1687,12 @@ function adaptCachedHandoff(source) {
       reset();
       if (canDowngrade && reason !== "stalled") {
         recovery.downgraded = true;
-        void yytvRestartCurrent.current(1);
+        void yytvRestartCurrent.current(1, recovery);
         return;
       }
       if (recovery.reconnect || reason === "dropped") return;
       recovery.reconnect = true;
-      void yytvRestartCurrent.current(current.qualityIndex ?? 0);
+      void yytvRestartCurrent.current(current.qualityIndex ?? 0, recovery);
     }, 2000);
     return () => {
       window.clearInterval(timer);
@@ -2058,7 +2105,7 @@ function adaptCorePlayback(source) {
       if (!onlineSessions.has(streamId)) throw Object.assign(new Error('已取消播放'), { code: 'ERR_CANCELED' });
     }`);
   source = replace(source, '      cached, streaming: !!(entry.playInfo || entry.rangedMp4), codec:',
-    '      cached, streaming: !!(entry.coreMedia || entry.playInfo || entry.rangedMp4), codec:');
+    '      cached, streaming: !!(entry.coreMedia || entry.playInfo || entry.rangedMp4), yytvCoreMedia: !!entry.coreMedia, codec:');
   source = replace(source, '...(accountAutomatic ? { yytvResolvedQuality: entry.quality } : {})',
     '...(accountAutomatic || entry.coreMedia ? { yytvResolvedQuality: entry.quality } : {})');
   source = replace(source, '      ...(error.accountPlaybackBlocked ? { accountPlaybackBlocked: true } : {}),',
@@ -2074,6 +2121,12 @@ function adaptCorePlayback(source) {
         return response;
       }
       return await withMediaRecovery(session.vid, entry.seriesId,`);
+  source = replace(source, "      if (error.code === 'MEDIA_TOO_LARGE') sendToRenderer('online-play-progress', { requestId: session.requestId, code: error.code, error: error.message });",
+    `      if (entry.coreMedia && !controller.signal.aborted && host.isCoreDenied(error)) {
+        sendToRenderer('online-play-progress', { requestId: session.requestId, yytvCoreDenied: true });
+        return new Response(null, { status: error.mediaStatus });
+      }
+      if (error.code === 'MEDIA_TOO_LARGE') sendToRenderer('online-play-progress', { requestId: session.requestId, code: error.code, error: error.message });`);
   source = replace(source, "function localMediaBody(file, options) {\n  const stream = fs.createReadStream(file, options);\n  localFileReaders.set(file, (localFileReaders.get(file) || 0) + 1);\n  stream.once('close', () => {", `function trackLocalMedia(file) {
   localFileReaders.set(file, (localFileReaders.get(file) || 0) + 1);
   let released = false;
@@ -2253,9 +2306,9 @@ function hideStandaloneUpdateControls(source) {
 
 function embed(source) {
   source = replace(source, '      resume: payload?.resume === true,\n    },\n  });',
-    '      resume: payload?.resume === true,\n      episodeOnly: payload?.episodeOnly === true,\n    },\n  });');
+    '      resume: payload?.resume === true,\n      episodeOnly: payload?.episodeOnly === true,\n      recommendation: payload?.recommendation === true,\n    },\n  });');
   source = replace(source, '  return navigateToPlayer({ seriesId, vidIndex, resume: payload?.resume === true });',
-    '  return navigateToPlayer({ seriesId, vidIndex, resume: payload?.resume === true, episodeOnly: payload?.episodeOnly === true });');
+    '  return navigateToPlayer({ seriesId, vidIndex, resume: payload?.resume === true, episodeOnly: payload?.episodeOnly === true, recommendation: payload?.recommendation === true });');
   source = replace(source, '    cache_next_episode: true,', '    cache_next_episode: false,');
   source = replace(source, '    auto_delete_watched: false,', '    auto_delete_watched: true,');
   source = replace(source, "{ success: false, error: '该集仍在播放或准备，稍后再清理' }",
@@ -2271,13 +2324,15 @@ function embed(source) {
   source = replace(source, '    root.addChildView(view);', '    root.addChildView(view);\n    host.setView(mainWindow, view);');
   source = replace(source, "    page.loadFile(path.join(__dirname, 'dist-react', 'index.html'));",
     "    host.load(page, path.join(__dirname, 'dist-react', 'index.html'));");
+  source = replace(source, "ipcMain.handle('save-playback-position', async (event, seriesId, vidIndex, currentTime, metadata) => {",
+    "ipcMain.handle('save-playback-position', async (event, seriesId, vidIndex, currentTime, metadata, origin) => {");
   source = replace(source, '      map[sid] = watchHistory.recordPlayback(map[sid], series, Number(vidIndex), Number(currentTime), Date.now(), metadata);\n    });',
     `      map[sid] = watchHistory.recordPlayback(map[sid], series, Number(vidIndex), Number(currentTime), Date.now(), metadata);
     });
-    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata);`);
+    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata, origin);`);
   source = replace(source,
-    '    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata);\n    return { success: true };',
-    `    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata);
+    '    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata, origin);\n    return { success: true };',
+    `    accountController?.saveYYTVProgress(event.sender, series, Number(vidIndex), Number(currentTime), metadata, origin);
     const hasLaterPlayableEpisode = metadata?.ended === true && Array.isArray(series.episodes) && series.episodes.some(row => {
       const index = Number(row?.vid_index);
       return Number.isSafeInteger(index) && index > Number(vidIndex) && row.locked !== true;

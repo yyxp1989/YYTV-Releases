@@ -14,7 +14,7 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
-import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
+import { detectSavingCapability, pickSaveTarget, UserCancelledError, type SaveTarget } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 import { desktopMediaEnabled } from '@/lib/desktop-media';
 import { useDesktopMedia } from './use-desktop-media';
@@ -32,7 +32,7 @@ import type { HongguoDownload, HongguoDownloadAction, HongguoDownloadPrefs, Hong
 const MAX_CONCURRENT_DOWNLOADS = 3;
 
 export function DownloadNav() {
-  const active = useLiveQuery(() => db.downloads.filter(task => task.status === 'waiting' || task.status === 'downloading').count(), [], 0);
+  const active = useLiveQuery(() => db.downloads.filter(task => task.status === 'waiting' || task.status === 'downloading' || task.status === 'processing').count(), [], 0);
   const [shortDramaActive, setShortDramaActive] = useState(0);
   useEffect(() => {
     let mounted = true, pending = false;
@@ -74,8 +74,8 @@ export interface AddDownloadPayload {
 interface RunningHandle {
   abort: AbortController;
   pause: PauseResumeController;
-  /** 恢复后需要用户重选保存位置时置 false */
-  hasTarget: boolean;
+  finished: Promise<void>;
+  phase: 'downloading' | 'processing';
 }
 
 export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
@@ -85,6 +85,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const running = useRef(new Map<string, RunningHandle>());
+  const targets = useRef(new Map<string, SaveTarget>());
+  const choosingTarget = useRef(new Set<string>());
 
   const refresh = useCallback(() => {
     void db.downloads.orderBy('createdAt').reverse().toArray().then(setTasks);
@@ -101,95 +103,69 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     setProxy(loadDownloadSettings().proxy);
   }, []);
 
-  // —— 任务启动：选目标 → runDownloadJob ——
-  const startTask = useCallback(
-    async (entry: DownloadTaskEntry, hasTarget: boolean) => {
-      if (running.current.has(entry.id)) return;
-      const abort = new AbortController();
-      const pause = new PauseResumeController();
-      running.current.set(entry.id, { abort, pause, hasTarget });
-      await updateEntry(entry.id, { status: 'downloading' });
-
-      // 进度：UI 走本地 state 实时刷新，落库按固定间隔节流。整集动辄上千分片，
-      // 逐片 updateEntry（写库 + 全量查询 + setState）会让页面越下越卡，
-      // 极端情况下长任务被浏览器判定为无响应
+  const startTask = useCallback((entry: DownloadTaskEntry, target: SaveTarget) => {
+    const abort = new AbortController();
+    const pause = new PauseResumeController();
+    const handle: RunningHandle = { abort, pause, phase: 'downloading', finished: Promise.resolve() };
+    running.current.set(entry.id, handle);
+    handle.finished = (async () => {
       let lastPersistAt = 0;
+      let progress: DownloadProgress | undefined;
       const onProgress = (p: DownloadProgress) => {
-        const status = p.status === 'done' ? 'completed' : p.status === 'error' ? 'error' : 'downloading';
-        setTasks((prev) => prev.map((t) => (t.id === entry.id ? { ...t, finished: p.current, total: p.total, status } : t)));
+        const status: DownloadTaskEntry['status'] = p.status === 'done' ? 'completed' : pause.getPaused() ? 'paused' : p.status;
+        if (p.status === 'downloading' || p.status === 'processing') handle.phase = p.status;
+        progress = p;
+        const patch = { finished: p.current, total: p.total, status, message: p.message };
+        setTasks(prev => prev.map(task => task.id === entry.id ? { ...task, ...patch } : task));
         const now = Date.now();
-        // 状态切换（完成/失败/处理中）必须立刻持久化，纯进度才节流
-        if (p.status === 'downloading' && now - lastPersistAt < PROGRESS_PERSIST_INTERVAL_MS) return;
+        if (status === 'downloading' && now - lastPersistAt < PROGRESS_PERSIST_INTERVAL_MS) return;
         lastPersistAt = now;
-        void db.downloads.update(entry.id, { finished: p.current, total: p.total, status, updatedAt: now });
+        void db.downloads.update(entry.id, { ...patch, updatedAt: now }).catch(() => {});
       };
-
-      const job = runDownloadJob({
-        adFilter: useAppStore.getState().adFilter,
-        source: entry.sourceKey,
-        taskId: entry.id,
-        url: entry.url,
-        title: entry.title,
-        format: entry.format,
-        signal: abort.signal,
-        pause,
-        // 中转开关在任务启动时取当前值：切换只影响之后开始的任务，
-        // 已在跑的任务保持原有链路，不会下到一半换源
-        proxy,
-        onProgress,
-        // hasTarget=false（刷新恢复/排队恢复）时目标已在手势内由「继续」按钮选好
-        target: (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget?.id === entry.id
-          ? (globalThis as unknown as { __dlSaveTarget: { target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget.target
-          : {
-              // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选，
-              // 绝不能静默空写——否则任务会显示完成却产出空文件
-              kind: 'memory',
-              write: async () => {
-                throw new Error('保存位置已失效，请点击「继续」重新选择');
-              },
-              close: async () => {},
-              abort: async () => {},
-            },
-      });
-
-      void job
-        .then(async () => {
-          await updateEntry(entry.id, { status: 'completed' });
-          void clearDownloadChunks(entry.id);
-          toast(`《${entry.title}》下载完成`, 'success');
-        })
-        .catch(async (err: Error) => {
-          if (abort.signal.aborted) return; // 用户取消：状态已在取消处理里写好
-          await updateEntry(entry.id, { status: 'error' });
-          toast(`《${entry.title}》下载失败：${err.message}`, 'error');
-        })
-        .finally(() => {
-          running.current.delete(entry.id);
-          scheduleNext();
-        });
-    },
-    // scheduleNext 刻意不进依赖：它与 startTask 相互引用，进依赖会让回调每帧重建
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [toast, updateEntry, proxy]
-  );
-
-  // —— 全局并发调度 ——
-  const scheduleNext = useCallback(() => {
-    void (async () => {
-      const runningCount = running.current.size;
-      if (runningCount >= MAX_CONCURRENT_DOWNLOADS) return;
-      const all = await db.downloads.orderBy('createdAt').toArray();
-      const waiting = all.filter((t) => t.status === 'waiting' && !running.current.has(t.id));
-      for (const t of waiting.slice(0, MAX_CONCURRENT_DOWNLOADS - runningCount)) {
-        const entry = t;
-        // 队列恢复的任务没有保存目标：以内存目标启动（分片已在本地，写出快）
-        void startTask(
-          { ...entry, format: entry.format },
-          (globalThis as { __dlSaveTarget?: { id: string } }).__dlSaveTarget?.id === entry.id
-        );
+      try {
+        await updateEntry(entry.id, { status: 'downloading', message: undefined });
+        await runDownloadJob({ adFilter: useAppStore.getState().adFilter, source: entry.sourceKey, taskId: entry.id,
+          url: entry.url, title: entry.title, format: entry.format, signal: abort.signal, pause, proxy, onProgress, target });
+        if (abort.signal.aborted) return;
+        await updateEntry(entry.id, { status: 'completed', message: undefined });
+        void clearDownloadChunks(entry.id);
+        toast(`《${entry.title}》下载完成`, 'success');
+      } catch (error) {
+        await target.abort().catch(() => {});
+        if (abort.signal.aborted) return;
+        const raw = error instanceof Error ? error.message : '请重试';
+        const clean = raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+        const message = progress?.status === 'processing' ? `合并或保存失败：${clean}` : clean;
+        await updateEntry(entry.id, { status: 'error', message });
+        toast(`《${entry.title}》下载失败：${message}`, 'error');
+      } finally {
+        running.current.delete(entry.id);
+        scheduleNext();
       }
     })();
-  }, [startTask]);
+    // scheduleNext and startTask reference one another. The job starts after a database write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toast, updateEntry, proxy]);
+
+  const scheduleNext = useCallback(() => {
+    void (async () => {
+      if (running.current.size >= MAX_CONCURRENT_DOWNLOADS) return;
+      const all = await db.downloads.orderBy('createdAt').toArray();
+      for (const entry of all) {
+        if (running.current.size >= MAX_CONCURRENT_DOWNLOADS) break;
+        if (running.current.has(entry.id) || choosingTarget.current.has(entry.id)) continue;
+        if (entry.status === 'downloading' || entry.status === 'processing' || entry.status === 'waiting' && !targets.current.has(entry.id)) {
+          await updateEntry(entry.id, { status: 'paused', message: '保存位置已失效，点击继续重新选择' });
+          continue;
+        }
+        const target = targets.current.get(entry.id);
+        if (entry.status === 'waiting' && target) {
+          targets.current.delete(entry.id);
+          startTask(entry, target);
+        }
+      }
+    })().catch(() => {});
+  }, [startTask, updateEntry]);
 
   // —— 事件：新增任务（用户手势内触发，可安全弹文件选择器） ——
   // 监听器必须常驻：播放页「下载本集」在抽屉关闭时也会派发事件，
@@ -221,20 +197,17 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
-        // 用户手势内预选保存目标（FS Access 弹窗必须在手势内）
+        let target: SaveTarget | undefined;
         try {
-          const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`);
-          (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
-            id,
-            target,
-          };
-        } catch (err) {
-          if (err instanceof Error && err.message.includes('取消')) {
-            toast('已取消下载', 'info');
-            return;
-          }
+          target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`);
+          targets.current.set(id, target);
+          await db.downloads.put(entry);
+        } catch (error) {
+          targets.current.delete(id);
+          await target?.abort().catch(() => {});
+          toast(error instanceof UserCancelledError ? '已取消下载' : '无法打开下载保存位置，请重试', error instanceof UserCancelledError ? 'info' : 'error');
+          return;
         }
-        await db.downloads.put(entry);
         refresh();
         scheduleNext();
         toast(`《${detail.title}》已加入下载队列`, 'success');
@@ -269,35 +242,43 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 
   const onPauseResume = async (entry: DownloadTaskEntry) => {
     const handle = running.current.get(entry.id);
-    if (handle && entry.status === 'downloading') {
-      handle.pause.pause();
-      await updateEntry(entry.id, { status: 'paused' });
-      return;
-    }
-    if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
-      // 恢复：需要用户手势内重选保存目标（浏览器限制）
-      try {
-        const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
-        (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
-          id: entry.id,
-          target,
-        };
-        if (running.current.has(entry.id)) return;
-        await updateEntry(entry.id, { status: 'waiting' });
-        scheduleNext();
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('取消')) toast('已取消', 'info');
+    if (handle) {
+      if (entry.status === 'downloading' || entry.status === 'processing') {
+        handle.pause.pause();
+        await updateEntry(entry.id, { status: 'paused' });
+      } else if (entry.status === 'paused') {
+        await updateEntry(entry.id, { status: handle.phase, message: undefined });
+        handle.pause.resume();
       }
       return;
     }
-    void handle; // downloading 且无 handle：状态漂移，等待调度器自愈
+    if (targets.current.has(entry.id) || choosingTarget.current.has(entry.id)) return;
+    choosingTarget.current.add(entry.id);
+    let target: SaveTarget | undefined;
+    try {
+      target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
+      if (!await db.downloads.get(entry.id)) { await target.abort(); return; }
+      targets.current.set(entry.id, target);
+      await updateEntry(entry.id, { status: 'waiting', message: undefined });
+    } catch (error) {
+      targets.current.delete(entry.id);
+      await target?.abort().catch(() => {});
+      toast(error instanceof UserCancelledError ? '已取消' : '无法打开下载保存位置，请重试', error instanceof UserCancelledError ? 'info' : 'error');
+    } finally {
+      choosingTarget.current.delete(entry.id);
+      scheduleNext();
+    }
   };
 
   const onCancel = async (entry: DownloadTaskEntry) => {
-    running.current.get(entry.id)?.abort.abort();
-    running.current.delete(entry.id);
-    await clearDownloadChunks(entry.id);
+    const handle = running.current.get(entry.id);
+    handle?.abort.abort();
+    handle?.pause.resume();
+    const queued = targets.current.get(entry.id);
+    targets.current.delete(entry.id);
     await db.downloads.delete(entry.id);
+    await Promise.allSettled([handle?.finished, queued?.abort()]);
+    await clearDownloadChunks(entry.id);
     refresh();
     // 终态（已完成/失败）删的是记录而非终止任务；文件已保存在用户选择的位置，不受影响
     toast(
@@ -311,6 +292,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const statusLabel: Record<DownloadTaskEntry['status'], string> = {
     waiting: '排队中',
     downloading: '下载中',
+    processing: '正在合并与保存',
     paused: '已暂停',
     completed: '已完成',
     error: '失败',
@@ -351,7 +333,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                {t.status === 'downloading' && (
+                {(t.status === 'downloading' || t.status === 'processing') && (
                   <button
                     type="button"
                     className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
@@ -379,7 +361,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
                 </button>
               </div>
             </div>
-            {(t.status === 'downloading' || t.status === 'paused' || t.status === 'completed') && t.total > 0 && (
+            {t.message && <p className={t.status === 'error' ? 'text-xs text-danger' : 'text-xs text-muted'}>{t.message}</p>}
+            {(t.status === 'downloading' || t.status === 'processing' || t.status === 'paused' || t.status === 'completed') && t.total > 0 && (
               <div className="h-1.5 rounded-full bg-chip overflow-hidden">
                 <div
                   className="h-full bg-accent transition-all"

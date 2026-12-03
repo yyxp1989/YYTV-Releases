@@ -3,7 +3,6 @@ import type { AdultSection } from '@/lib/adult-catalog';
 import { sourcesForHSection } from '@/lib/adult-source-policy';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sourceSupportsKind, type SourceMediaKind } from '@/lib/source-policy';
-import { api } from '@/lib/client-api';
 import { matchingCandidates, titleIdentity } from '@/lib/catalog';
 import { choosePlayback, episodeIdentity, loadPlaybackContext, savePlaybackContext, type EpisodeTarget, type PlaybackChoice } from '@/lib/auto-playback';
 import { selectedVodSources, useAppStore } from '@/lib/store';
@@ -30,7 +29,7 @@ export function useAutoSource(options: Options) {
   const controller = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const [message, setMessage] = useState('');
-  const targetKey = `${options.kind || "unknown"}|${titleIdentity(options.title)}|${options.hSection ?? ''}|${episodeIdentity(options.episode.label) || options.episode.index}`;
+  const targetKey = `${options.kind || "unknown"}|${titleIdentity(options.title)}|${options.year ?? ''}|${options.hSection ?? ''}|${episodeIdentity(options.episode.label) || options.episode.label || options.episode.index}`;
   useEffect(() => {
     attempted.current.clear(); controller.current?.abort(); busy.current = false; setMessage('');
     return () => controller.current?.abort();
@@ -49,19 +48,16 @@ export function useAutoSource(options: Options) {
     setMessage(`${reason}，正在自动切换播放源…`);
     void (async () => {
       try {
-        let pool = loadPlaybackContext(current.context);
+        const savedPool = loadPlaybackContext(current.context);
         const state = useAppStore.getState();
         const enabled = selectedVodSources(state);
         const sources = current.hSection ? sourcesForHSection(enabled, current.hSection) : enabled.filter(source => sourceSupportsKind(source, current.kind));
         const enabledKeys = new Set(sources.map(source => source.key));
-        pool = matchingCandidates(pool, current.title, current.year).filter(item => enabledKeys.has(item.sourceKey));
-        if (current.hSection !== 'short' && !pool.some(item => !attempted.current.has(item.sourceKey))) {
-          const results = await api.search(current.title, sources, state.yellowFilter, { signal: abort.signal, kind: current.kind, hSection: current.hSection, includeBackups: true });
-          pool = matchingCandidates(results.list, current.title, current.year);
-        }
-        const choice = await choosePlayback(pool, current.episode, { signal: abort.signal, kind: current.kind, hSection: current.hSection, year: current.year, exclude: attempted.current, ...snapshot });
+        const pool = matchingCandidates(savedPool, current.title, current.year).filter(item => enabledKeys.has(item.sourceKey));
+        const choice = await choosePlayback(pool, current.episode, { signal: abort.signal, kind: current.kind,
+          hSection: current.hSection, title: current.title, year: current.year, exclude: attempted.current, ...snapshot });
         if (abort.signal.aborted) return;
-        const context = savePlaybackContext(pool);
+        const context = savePlaybackContext([choice.item, ...pool.filter(item => item.sourceKey !== choice.item.sourceKey || item.vodId !== choice.item.vodId)]);
         setMessage(`已切换至 ${choice.source.name}`);
         current.onSwitch(choice, context, snapshot.position, snapshot.duration);
       } catch (error) {

@@ -239,9 +239,10 @@ export function FollowingPanel({ onClose, initialCategory, initialId }: { onClos
     try {
       const source = resolveSource(useAppStore.getState(), progress.sourceKey, { url: progress.sourceUrl });
       if (!source) throw new Error('原播放源暂不可用，请重新选择资源');
-      const detail = await api.detail(progress.vodId, source, controller.signal, knownMediaKind(followCategory(entry)));
+      const kind = knownMediaKind(followCategory(entry));
+      const detail = await api.detail(progress.vodId, source, controller.signal, kind);
       if (!followMatches(entry, { title: detail.videoInfo.title || progress.title, year: detail.videoInfo.year || progress.year })) throw new Error('资源身份已变化，请重新选择资源');
-      const index = matchEpisode({ index: progress.episodeIndex, label: progress.episodeLabel, count: progress.totalEpisodes }, detail);
+      const index = matchEpisode({ index: progress.episodeIndex, label: progress.episodeLabel, count: progress.totalEpisodes }, detail, kind);
       if (index === undefined) throw new Error('剧集目录已变化，请重新选择对应集');
       const extra = new URLSearchParams({ auto: '1', year: entry.year || '', episode: detail.episodeLabels?.[index] || '', count: String(detail.episodes.length), position: String(progress.playbackPosition), duration: String(progress.duration) });
       await updateShared('follows', entry.id, { newUpdate: false });

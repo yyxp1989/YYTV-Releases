@@ -93,14 +93,17 @@ class SegmentFetchError extends Error {
   }
 }
 
-async function fetchSegment(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
-  const res = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(SEGMENT_TIMEOUT_MS), signal]), headers: { Accept: '*/*' } });
+async function fetchSegment(url: string, signal: AbortSignal, fresh: boolean): Promise<ArrayBuffer> {
+  const res = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(SEGMENT_TIMEOUT_MS), signal]),
+    headers: { Accept: '*/*' }, ...(fresh && { cache: 'reload' }) });
   if (!res.ok) {
     // 5xx / 408 / 429 多为源站抖动或限流，值得退避重试；其余 4xx 视为确定性缺失
     const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
     throw new SegmentFetchError(`HTTP ${res.status}`, retryable);
   }
-  return res.arrayBuffer();
+  const data = await res.arrayBuffer();
+  if (!data.byteLength || res.status === 206) throw new SegmentFetchError('源站返回的分片不完整', true);
+  return data;
 }
 
 /**
@@ -110,21 +113,27 @@ async function fetchSegment(url: string, signal: AbortSignal): Promise<ArrayBuff
 async function fetchSegmentWithRetry(
   url: string,
   index: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  validate: (data: ArrayBuffer) => Promise<void>,
+  fresh = false,
 ): Promise<ArrayBuffer | undefined> {
+  let reason = '';
   for (let retry = 0; retry < MAX_SEGMENT_RETRIES; retry++) {
     if (signal.aborted) return undefined;
     try {
-      return await fetchSegment(url, signal);
+      const buffer = await fetchSegment(url, signal, fresh || retry > 0);
+      await validate(buffer);
+      return buffer;
     } catch (err) {
       if (signal.aborted) return undefined;
       if (err instanceof SegmentFetchError && !err.retryable) {
         throw new Error(`分片 ${index} 源站缺失（${err.message}），该来源无法完整下载，建议更换来源`);
       }
-      await new Promise((r) => setTimeout(r, 1000 * (retry + 1)));
+      reason = err instanceof SegmentFetchError ? `：${err.message}` : '';
+      if (retry + 1 < MAX_SEGMENT_RETRIES) await new Promise((r) => setTimeout(r, 1000 * (retry + 1)));
     }
   }
-  throw new Error(`分片 ${index} 下载失败（已重试 ${MAX_SEGMENT_RETRIES} 次）`);
+  throw new Error(`分片 ${index} 下载失败（已重试 ${MAX_SEGMENT_RETRIES} 次）${reason}`);
 }
 
 /**
@@ -153,9 +162,14 @@ export async function decryptSegment(
   mediaSequence: number,
   segmentIndexZeroBased: number
 ): Promise<ArrayBuffer> {
-  const iv = ivHex ? hexToBytes(ivHex) : ivForSegment(mediaSequence, segmentIndexZeroBased);
-  const cryptoKey = await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['decrypt']);
-  return crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv as BufferSource }, cryptoKey, data);
+  return decryptWithKey(data, await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['decrypt']), ivHex, mediaSequence, segmentIndexZeroBased);
+}
+
+async function decryptWithKey(data: ArrayBuffer, key: CryptoKey, ivHex: string | undefined, mediaSequence: number, index: number) {
+  if (!data.byteLength || data.byteLength % 16 !== 0) throw new SegmentFetchError('加密分片不完整', true);
+  const iv = ivHex ? hexToBytes(ivHex) : ivForSegment(mediaSequence, index);
+  try { return await crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv as BufferSource }, key, data); }
+  catch { throw new SegmentFetchError('加密分片未通过解密校验', true); }
 }
 
 export interface DownloadJobOptions {
@@ -183,26 +197,28 @@ export interface DownloadJobOptions {
 async function runStreamingJob(ctx: {
   parsed: ParsedPlaylist;
   format: 'TS' | 'MP4';
-  decrypt: (data: ArrayBuffer, index: number) => Promise<ArrayBuffer>;
+  readSegment: (index: number) => Promise<ArrayBuffer | undefined>;
   target: DownloadJobOptions['target'];
   pause: PauseResumeController;
   signal: AbortSignal;
   total: number;
   report: (current: number, total: number, status: DownloadProgress['status']) => void;
 }): Promise<void> {
-  const { parsed, format, decrypt, target, pause, signal, total, report } = ctx;
+  const { parsed, format, readSegment, target, pause, signal, total, report } = ctx;
   const transmuxer =
     format === 'MP4' ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
   for (let i = 1; i <= total; i++) {
     if (signal.aborted) return;
     await pause.waitIfPaused();
-    const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal);
-    if (!buffer) return;
-    const data = await decrypt(buffer, i - 1);
+    if (signal.aborted) return;
+    const data = await readSegment(i);
+    if (!data || signal.aborted) return;
     if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(data));
     else await target.write(new Uint8Array(data));
     report(i, total, 'downloading');
   }
+  if (signal.aborted) return;
+  report(total, total, 'processing');
   if (transmuxer) await transmuxer.finish();
   else await target.close();
 }
@@ -291,28 +307,41 @@ async function runDownloadJobInternal(opts: DownloadJobOptions): Promise<void> {
   report(0, total, 'downloading');
 
   // Per-segment keys/IVs preserve encryption after ad removal and key rotation.
-  const keys = new Map<string, Promise<ArrayBuffer>>();
-  const decrypt = async (data: ArrayBuffer, index: number): Promise<ArrayBuffer> => {
-    const conf = parsed.segments[index].aesConf === undefined ? parsed.aesConf : parsed.segments[index].aesConf;
-    if (!conf) return data;
+  const keys = new Map<string, Promise<CryptoKey>>();
+  const segmentDecoder = async (index: number) => {
+    const segment = parsed.segments[index - 1];
+    const conf = segment.aesConf === undefined ? parsed.aesConf : segment.aesConf;
+    if (!conf) return async (data: ArrayBuffer) => {
+      if (!data.byteLength) throw new SegmentFetchError('源站返回空分片', true);
+      return data;
+    };
     if (conf.method !== 'AES-128') throw new Error('该加密格式暂不支持下载');
     let key = keys.get(conf.uri);
     if (!key) {
-      key = fetch(conf.uri, { signal: jobSignal }).then(async res => {
-        if (!res.ok) throw new Error(`解密密钥加载失败：HTTP ${res.status}`);
+      key = fetch(conf.uri, { signal: AbortSignal.any([jobSignal, AbortSignal.timeout(SEGMENT_TIMEOUT_MS)]) }).then(async res => {
+        if (!res.ok) throw new Error(`解密密钥加载失败（HTTP ${res.status}）`);
         const bytes = await res.arrayBuffer();
         if (bytes.byteLength !== 16) throw new Error('解密密钥长度无效');
-        return bytes;
-      });
+        return crypto.subtle.importKey('raw', bytes, 'AES-CBC', false, ['decrypt']);
+      }, () => { throw new Error('解密密钥连接失败'); });
       keys.set(conf.uri, key);
     }
-    return decryptSegment(data, await key, conf.iv, parsed.mediaSequence, index);
+    const secret = await key;
+    return (data: ArrayBuffer) => decryptWithKey(data, secret, conf.iv, parsed.mediaSequence, index - 1);
+  };
+
+  const fetchChecked = async (index: number, decode: (data: ArrayBuffer) => Promise<ArrayBuffer>, fresh = false) => {
+    let decoded: ArrayBuffer | undefined;
+    const raw = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal,
+      async data => { decoded = await decode(data); }, fresh);
+    return raw && decoded ? { raw, decoded } : undefined;
   };
 
   // —— 无 Cache Storage（HTTP 页面 / 老浏览器）：退化为串行「边下边写」 ——
   // 没有断点、并发为 1，但功能可用；原先这条路径是直接失败的
   if (!supportsChunkCache()) {
-    await runStreamingJob({ parsed, format, decrypt, target, pause, signal: jobSignal, total, report });
+    await runStreamingJob({ parsed, format, target, pause, signal: jobSignal, total, report,
+      readSegment: async index => (await fetchChecked(index, await segmentDecoder(index)))?.decoded });
     if (!jobSignal.aborted) report(total, total, 'done');
     return;
   }
@@ -324,6 +353,15 @@ async function runDownloadJobInternal(opts: DownloadJobOptions): Promise<void> {
   const validChunk = async (index: number) => {
     const response = await cache.match(new Request(chunkKey(index)));
     return response?.headers.get('X-YYTV-Segment') === chunkSource(index) ? response : undefined;
+  };
+  const saveChunk = async (index: number, buffer: ArrayBuffer) => {
+    try {
+      await cache.put(new Request(chunkKey(index)), new Response(buffer, {
+        headers: { 'Content-Type': 'video/mp2t', 'X-YYTV-Segment': chunkSource(index) },
+      }));
+    } catch (error) {
+      throw new Error(`分片缓存写入失败（浏览器存储空间可能不足）：${error instanceof Error ? error.message : String(error)}`);
+    }
   };
   let cursor = 0;
   // 恢复：统计已有分片数作为起点
@@ -348,59 +386,56 @@ async function runDownloadJobInternal(opts: DownloadJobOptions): Promise<void> {
         // 已在恢复预统计里计入，不再累加——否则续传时进度重复计数超过 100%
         continue;
       }
-      const buffer = await fetchSegmentWithRetry(parsed.segments[index - 1].url, index, jobSignal);
-      if (!buffer) return;
-      try {
-        await cache.put(
-          new Request(chunkKey(index)),
-          new Response(buffer.slice(0), { headers: { 'Content-Type': 'video/mp2t', 'X-YYTV-Segment': chunkSource(index) } })
-        );
-      } catch (err) {
-        // 配额不足等存储层错误：浏览器原文（QuotaExceededError）用户看不懂
-        throw new Error(
-          `分片缓存写入失败（浏览器存储空间可能不足）：${err instanceof Error ? err.message : String(err)}`
-        );
-      }
+      const result = await fetchChecked(index, await segmentDecoder(index));
+      if (!result || jobSignal.aborted) return;
+      await saveChunk(index, result.raw);
       current += 1;
       report(current, total, 'downloading');
     }
   };
+  const workers = Array.from({ length: concurrency }, worker);
   try {
-    await Promise.all(Array.from({ length: concurrency }, worker));
+    await Promise.all(workers);
   } catch (err) {
-    // 先把在途的其它 worker 掐掉再向上抛：任务已判失败，不该继续耗流量
     hardStop.abort();
+    pause.resume();
+    await Promise.allSettled(workers);
     throw err;
   }
   if (jobSignal.aborted) return;
 
-  // —— 顺序写出（转封装 / 拼接） ——
+  // 旧版记录可能缓存了 HTTP 成功但已截断的分片。只替换坏片，保留其他下载进度。
+  const loadChunk = async (index: number) => {
+    const saved = await validChunk(index);
+    const decode = await segmentDecoder(index);
+    if (saved) {
+      try { return await decode(await saved.arrayBuffer()); }
+      catch (error) {
+        if (!(error instanceof SegmentFetchError)) throw error;
+        await cache.delete(new Request(chunkKey(index)));
+      }
+    }
+    report(total, total, 'processing', `正在补下分片 ${index}`);
+    const replacement = await fetchChecked(index, decode, true);
+    if (!replacement || jobSignal.aborted) return;
+    await saveChunk(index, replacement.raw);
+    report(total, total, 'processing');
+    return replacement.decoded;
+  };
+
   report(total, total, 'processing');
-  if (format === 'MP4') {
-    // 传入整集时长：mux.js 恒把 moov 时长写成 0xFFFFFFFF（timescale 90000
-    // → 播放器显示 13:15:21），必须在写出 initSegment 前回填真实值
-    const transmuxer = new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration });
-    for (let i = 1; i <= total; i++) {
-      if (jobSignal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await validChunk(i);
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
-      data = await decrypt(data, i - 1);
-      await transmuxer.pushAndTransmux(new Uint8Array(data));
-    }
-    await transmuxer.finish();
-  } else {
-    for (let i = 1; i <= total; i++) {
-      if (jobSignal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await validChunk(i);
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
-      data = await decrypt(data, i - 1);
-      await target.write(new Uint8Array(data));
-    }
-    await target.close();
+  const transmuxer = format === 'MP4' ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
+  for (let i = 1; i <= total; i++) {
+    if (jobSignal.aborted) return;
+    await pause.waitIfPaused();
+    if (jobSignal.aborted) return;
+    const data = await loadChunk(i);
+    if (!data || jobSignal.aborted) return;
+    if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(data));
+    else await target.write(new Uint8Array(data));
   }
+  if (jobSignal.aborted) return;
+  if (transmuxer) await transmuxer.finish();
+  else await target.close();
   report(total, total, 'done');
 }

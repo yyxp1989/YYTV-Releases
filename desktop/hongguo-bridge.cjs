@@ -105,9 +105,10 @@ async function hongguoBridge(host, action, input = {}) {
       const seriesId = requireSeriesId(input.id);
       const index = input.episode ?? 0;
       if (!Number.isSafeInteger(index) || index < 0 || index > 10000) throw new Error('无效的短剧集数');
-      const result = input.account === true
+      const recommendation = input.recommendation === true;
+      const result = input.account === true && !recommendation
         ? await invoke('play-account-history', seriesId)
-        : await invoke('play-series', { seriesId, vidIndex: index, resume: index === 0 });
+        : await invoke('play-series', { seriesId, vidIndex: index, resume: index === 0, recommendation });
       requireGood(result, '未能打开播放，请重试');
       return true;
     }

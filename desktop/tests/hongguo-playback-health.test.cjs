@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createPlaybackHealthMonitor } = require('../hongguo/playback-health.cjs');
+const { coreMediaRecovery, createPlaybackHealthMonitor } = require('../hongguo/playback-health.cjs');
 
 const sample = (seconds, time, frames = 60, dropped = 0, canDowngrade = true) => ({
   now: seconds * 1000, time, frames, dropped, canDowngrade, rate: 1,
@@ -37,4 +37,25 @@ test('pauses, seeks, background timer gaps and momentary drops break the observa
     sample(20, 4), sample(22, 40), sample(24, 40), sample(26, 12), sample(28, 14, 120, 30),
     sample(30, 16, 180, 30), sample(32, 18, 240, 30), sample(34, 20, 300, 30)];
   for (const signal of signals) assert.equal(observe(signal), undefined);
+});
+
+test('a Core media error on a fresh 720p stream reconnects once at the same quality', () => {
+  for (const code of [2, 3, 4]) {
+    const failure = { code, quality: '720p', automatic: true, qualityIndex: 1, online: true };
+    assert.equal(coreMediaRecovery({ ...failure, recovery: {} }), 'reconnect');
+    assert.equal(coreMediaRecovery({ ...failure, recovery: { reconnect: true } }), undefined);
+  }
+});
+
+test('automatic 1080p can downgrade while manual quality reconnects and denials stop', () => {
+  const failure = { code: 3, quality: '1080p', qualityIndex: 0, online: true, recovery: {} };
+  assert.equal(coreMediaRecovery({ ...failure, automatic: true }), 'downgraded');
+  assert.equal(coreMediaRecovery({ ...failure, automatic: false }), 'reconnect');
+  assert.equal(coreMediaRecovery({ ...failure, automatic: true, recovery: { downgraded: true } }), 'reconnect');
+  assert.equal(coreMediaRecovery({ ...failure, automatic: true, recovery: { downgraded: true, reconnect: true } }), undefined);
+  assert.equal(coreMediaRecovery({ ...failure, automatic: true, code: 4 }), 'reconnect');
+  assert.equal(coreMediaRecovery({ ...failure, automatic: true, code: 4, recovery: { reconnect: true } }), 'downgraded');
+  assert.equal(coreMediaRecovery({ ...failure, denied: true }), undefined);
+  assert.equal(coreMediaRecovery({ ...failure, online: false }), undefined);
+  assert.equal(coreMediaRecovery({ ...failure, code: 1 }), undefined);
 });

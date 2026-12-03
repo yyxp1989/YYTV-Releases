@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from './client-api';
 import { useAppStore } from './store';
 import { DEFAULT_VOD_SOURCE_BINDINGS } from './vod-source-tags';
-import { canResume, choosePlayback, comparePlayback, matchEpisode, savePlaybackContext, loadPlaybackContext } from './auto-playback';
+import { canResume, choosePlayback, comparePlayback, inspectPlaybackCandidate, matchEpisode, savePlaybackContext, loadPlaybackContext } from './auto-playback';
 import type { PlaybackProbe, SearchResultItem, VideoDetail } from './types';
-vi.mock('./client-api', () => ({ api: { detail: vi.fn(), playbackProbe: vi.fn() } }));
+vi.mock('./client-api', () => ({ api: { detail: vi.fn(), playbackProbe: vi.fn(), search: vi.fn(), resolvePlayback: vi.fn(async (url: string) => url) } }));
 const detail = (labels: string[], title = '测试影片'): VideoDetail => ({ episodes: labels.map((_, i) => `https://cdn.example/${i}.m3u8`), episodeLabels: labels, videoInfo: { title, sourceKey: 's', sourceName: 's' } });
 const film = detail(['正片']);
 const candidate = (id: string): SearchResultItem => ({ name: '测试影片', sourceKey: id, sourceName: id, vodId: id, sourceUrl: `https://${id}.example/api` });
-afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); useAppStore.setState({ qualityMap: {}, envSources: [], customAPIs: [], sourcePreferences: {}, selectedKeys: [], vodSourceBindings: DEFAULT_VOD_SOURCE_BINDINGS, vodSourceTags: { names: [], assignments: {} } }); });
+afterEach(() => { vi.clearAllMocks(); vi.mocked(api.search).mockReset(); vi.unstubAllGlobals(); useAppStore.setState({ qualityMap: {}, envSources: [], customAPIs: [], sourcePreferences: {}, selectedKeys: [], vodSourceBindings: DEFAULT_VOD_SOURCE_BINDINGS, vodSourceTags: { names: [], assignments: {} } }); });
 it('stores distinct automatic-playback contexts on LAN HTTP without randomUUID', () => {
   const values = new Map<string, string>();
   vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
@@ -29,6 +29,17 @@ describe('automatic episode and quality policy', () => {
     expect(matchEpisode({ index: 0, label: '第01集上', count: 2 }, detail(['第01集下', '第01集上']))).toBe(1);
     expect(matchEpisode({ index: 0, count: 1 }, detail(['预告片']))).toBeUndefined();
     expect(matchEpisode({ index: 0, label: 'HD', count: 1 }, detail(['正片']))).toBe(0);
+  });
+  it.each(['tv', 'anime'] as const)('requires a unique episode match even for a partial %s directory', kind => {
+    const target = { index: 0, label: '第12集', count: 1 };
+    expect(matchEpisode(target, detail(['第01集']), kind)).toBeUndefined();
+    expect(matchEpisode(target, detail(['正片']), kind)).toBeUndefined();
+    expect(matchEpisode(target, { ...film, episodeLabels: undefined }, kind)).toBeUndefined();
+    expect(matchEpisode(target, detail(['12']), kind)).toBe(0);
+    expect(matchEpisode(target, detail(['12', '第12话']), kind)).toBeUndefined();
+    expect(matchEpisode({ index: 0, count: 0 }, detail(['12']), kind)).toBeUndefined();
+    expect(matchEpisode({ index: 0, count: 0 }, detail(['正片']), kind)).toBeUndefined();
+    expect(matchEpisode({ index: 0, count: 0 }, detail(['第01集']), kind)).toBe(0);
   });
   it('matches a unique named feature when its directory also contains previews', () => {
     expect(matchEpisode({ index: 1, label: '正片', count: 2 }, detail(['预告', '正片']))).toBe(1);
@@ -138,4 +149,94 @@ it('skips an out-of-category preferred result when selecting playback', async ()
   vi.mocked(api.playbackProbe).mockResolvedValue({ playable: true });
   expect((await choosePlayback([tv, movie], { index: 0, count: 1 }, { kind: 'movie', graceMs: 0 })).item).toEqual(movie);
   expect(vi.mocked(api.detail).mock.calls.map(([id]) => id)).toEqual([movie.vodId]);
+});
+
+
+it('probes an omitted 720p movie source after the preferred source and an already known backup both fail', async () => {
+  const preferred = { ...candidate('preferred-kongqiang'), name: '空枪', year: '2026' };
+  const failed = { ...candidate('known-kongqiang'), name: '空枪', year: '2026' };
+  const gold = { ...candidate('gold-kongqiang'), name: '空枪', year: '2026', sourceName: '金鹰资源' };
+  const off = candidate('disabled-kongqiang');
+  const sources = [preferred, failed, gold, off].map(row => ({ key: row.sourceKey, name: row.sourceName, url: row.sourceUrl!,
+    preferred: row === preferred }));
+  useAppStore.setState({ customAPIs: sources, selectedKeys: sources.slice(0, 3).map(row => row.key),
+    vodSourceTags: { names: [], assignments: Object.fromEntries(sources.map(row => [row.url, 'movie' as const])) } });
+  vi.mocked(api.search).mockResolvedValue({ list: [preferred, failed, gold, { ...gold, vodId: 'remake', year: '2005' }], failures: [] });
+  vi.mocked(api.detail).mockImplementation(async id => {
+    const directory = detail(id === gold.vodId ? ['预告片', '正片'] : ['高清'], '空枪');
+    return { ...directory, episodes: directory.episodes.map((_, i) => `https://cdn.example/${id}/${i}.m3u8`),
+      videoInfo: { ...directory.videoInfo, year: '2026' } };
+  });
+  vi.mocked(api.playbackProbe).mockImplementation(async url => ({ playable: url.includes(gold.vodId), height: 720 }));
+  const result = await choosePlayback([preferred, failed], { index: 0, label: '高清', count: 1 }, { kind: 'movie', graceMs: 0 });
+  expect(result.item).toEqual(gold);
+  expect(result.index).toBe(1);
+  expect(result.probe.height).toBe(720);
+  expect(vi.mocked(api.detail).mock.calls.map(([id]) => id)).toEqual([preferred.vodId, failed.vodId, gold.vodId]);
+  expect(api.search).toHaveBeenCalledOnce();
+  expect(vi.mocked(api.search).mock.calls[0][1].map(row => row.key)).toEqual([preferred.sourceKey, failed.sourceKey, gold.sourceKey]);
+  expect(vi.mocked(api.search).mock.calls[0][3]).toMatchObject({ kind: 'movie', includeBackups: true });
+});
+
+it.each(['tv', 'anime'] as const)('discovers the same episode on an omitted %s backup, including in the manual picker', async kind => {
+  const title = kind === 'tv' ? '测试剧集' : '测试动漫';
+  const item = (key: string) => ({ ...candidate(`${kind}-${key}`), name: title, year: '2026' });
+  const preferred = item('preferred'), failed = item('failed'), otherEpisode = item('other-episode');
+  const backup = { ...item('backup'), ...(kind === 'anime' ? { sourceUrl: 'https://www.2kdm.com' } : {}) };
+  const sources = [preferred, failed, otherEpisode, backup].map(row => ({
+    key: row.sourceKey, name: row.sourceName, url: row.sourceUrl!, preferred: row === preferred,
+  }));
+  useAppStore.setState({
+    customAPIs: sources, selectedKeys: sources.map(source => source.key),
+    vodSourceTags: { names: [], assignments: Object.fromEntries(sources.map(source => [source.url, kind])) },
+  });
+  const media = `https://cdn.example/${kind}/episode-3.m3u8`;
+  const episodeReference = kind === 'anime' ? 'https://www.2kdm.com/vodplay/32-1-3.html' : media;
+  vi.mocked(api.search).mockResolvedValue({ list: [preferred, failed, otherEpisode, backup], failures: [] });
+  vi.mocked(api.detail).mockImplementation(async id => {
+    if (id === backup.vodId) {
+      const directory = detail(['预告', '第04集', '03'], title);
+      return { ...directory, episodes: [directory.episodes[0], directory.episodes[1], episodeReference] };
+    }
+    return { ...detail([id === otherEpisode.vodId ? '第01集' : '第03集'], title), episodes: [`https://cdn.example/${id}.m3u8`] };
+  });
+  if (kind === 'anime') vi.mocked(api.resolvePlayback).mockImplementationOnce(async url => url)
+    .mockImplementationOnce(async url => url).mockResolvedValueOnce(media);
+  vi.mocked(api.playbackProbe).mockImplementation(async url => ({ playable: url === media, height: url === media ? 720 : undefined }));
+
+  const target = { index: 0, label: kind === 'anime' ? '第3话' : '第3集', count: 1 };
+  const choice = await choosePlayback([preferred, failed], target, { kind, graceMs: 0 });
+  expect(choice.item).toEqual(backup);
+  expect(choice.index).toBe(2);
+  expect(choice.url).toBe(media);
+  expect(api.search).toHaveBeenCalledOnce();
+  expect(vi.mocked(api.search).mock.calls[0][3]).toMatchObject({ kind, includeBackups: true });
+  expect(api.resolvePlayback).toHaveBeenCalledWith(episodeReference, expect.any(AbortSignal), kind);
+  expect(vi.mocked(api.playbackProbe).mock.calls.map(([url]) => url)).toEqual([
+    `https://cdn.example/${preferred.vodId}.m3u8`, `https://cdn.example/${failed.vodId}.m3u8`, media,
+  ]);
+
+  if (kind === 'anime') vi.mocked(api.resolvePlayback).mockResolvedValueOnce(media);
+  const manual = await inspectPlaybackCandidate(backup, sources[3], target, { kind });
+  expect(manual).toMatchObject({ index: choice.index, url: choice.url, probe: { playable: true } });
+});
+
+it('recovers without an initial directory and skips the source the player already attempted', async () => {
+  const dead = candidate('dead'), backup = candidate('backup-after-empty');
+  const sources = [dead, backup].map(row => ({ key: row.sourceKey, name: row.sourceName, url: row.sourceUrl! }));
+  useAppStore.setState({ customAPIs: sources, selectedKeys: sources.map(row => row.key),
+    vodSourceTags: { names: [], assignments: Object.fromEntries(sources.map(row => [row.url, 'movie' as const])) } });
+  vi.mocked(api.search).mockResolvedValue({ list: [backup], failures: [] });
+  vi.mocked(api.detail).mockResolvedValue(film);
+  vi.mocked(api.playbackProbe).mockResolvedValue({ playable: true });
+  const result = await choosePlayback([], { index: 0, count: 1 }, { title: backup.name, kind: 'movie', exclude: new Set([dead.sourceKey]) });
+  expect(result.item).toEqual(backup);
+  expect(vi.mocked(api.search).mock.calls[0][1].map(row => row.key)).toEqual([backup.sourceKey]);
+});
+
+it('uses the only matching full movie behind previews without picking another cut', () => {
+  expect(matchEpisode({ index: 0, label: 'HD', count: 1 }, detail(['预告', '正片']), 'movie')).toBe(1);
+  expect(matchEpisode({ index: 0, label: 'HD', count: 1 }, detail(['预告', '正片', '正片']), 'movie')).toBeUndefined();
+  expect(matchEpisode({ index: 0, label: 'HD', count: 1 }, detail(['预告', '花絮']), 'movie')).toBeUndefined();
+  expect(matchEpisode({ index: 0, label: 'HD', count: 1 }, detail(['预告', '正片']), 'tv')).toBeUndefined();
 });

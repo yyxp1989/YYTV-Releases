@@ -107,7 +107,7 @@ const PLAYLIST = [
 ].join('\n');
 
 /** 极简 Cache Storage 替身：只实现 runDownloadJob 用到的 match/put/keys/delete */
-function stubCaches(onPut?: () => Promise<void>): void {
+function stubCaches(onPut?: () => Promise<void>) {
   const store = new Map<string, Response>();
   const cache = {
     match: async (req: Request) => {
@@ -125,6 +125,7 @@ function stubCaches(onPut?: () => Promise<void>): void {
     delete: async (req: Request) => store.delete(req.url),
   };
   vi.stubGlobal('caches', { open: async () => cache });
+  return cache;
 }
 
 function jobOptions(overrides: Partial<DownloadJobOptions> = {}): DownloadJobOptions {
@@ -353,4 +354,56 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
       /混合内容被拦截/
     );
   });
+});
+
+it('reuses healthy encrypted cache entries and re-fetches only the truncated segment', async () => {
+  const cache = stubCaches();
+  const uri = 'https://cdn.example.com/';
+  const playlist = PLAYLIST.replace('#EXTINF:4,', '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x01010101010101010101010101010101\n#EXTINF:4,');
+  const good = await encryptForIv(PLAINTEXT, new Uint8Array(16).fill(1));
+  for (let i = 0; i < 3; i++) await cache.put(new Request(`https://dl.libretv.local/task-1/${i + 1}`),
+    new Response(i === 1 ? good.slice(0, 31) : good, { headers: { 'X-YYTV-Segment': encodeURIComponent(`${uri}s${i}.ts`) } }));
+  const reads = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async url => {
+    if (String(url).endsWith('index.m3u8')) return new Response(playlist);
+    if (String(url).endsWith('key.bin')) return new Response(KEY);
+    if (String(url).endsWith('s1.ts')) return new Response(good);
+    throw new Error('healthy cache should be reused');
+  });
+  vi.stubGlobal('fetch', reads);
+  const chunks: Uint8Array[] = [], progress: DownloadProgress[] = [];
+  await runDownloadJob(jobOptions({ onProgress: p => progress.push(p), target: {
+    kind: 'fs', write: async data => { chunks.push(data); }, close: async () => {}, abort: async () => {},
+  } }));
+  expect(reads.mock.calls.filter(([url]) => String(url).endsWith('.ts'))).toEqual([
+    [uri + 's1.ts', expect.objectContaining({ cache: 'reload' })],
+  ]);
+  expect(chunks).toEqual([PLAINTEXT, PLAINTEXT, PLAINTEXT]);
+  expect(progress.some(p => p.status === 'processing' && p.message === '正在补下分片 2')).toBe(true);
+  expect(progress.at(-1)?.status).toBe('done');
+});
+
+it('validates newly downloaded encrypted bytes before counting them or saving their cache entry', async () => {
+  const cache = stubCaches();
+  const playlist = PLAYLIST.replace('#EXTINF:4,', '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x01010101010101010101010101010101\n#EXTINF:4,');
+  const good = await encryptForIv(new Uint8Array(188 * 3), new Uint8Array(16).fill(1));
+  let attempts = 0;
+  const reads = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async url => {
+    if (String(url).endsWith('index.m3u8')) return new Response(playlist);
+    if (String(url).endsWith('key.bin')) return new Response(KEY);
+    if (String(url).endsWith('s0.ts') && attempts++ === 0) {
+      // HTTP 200 and block-aligned, but PKCS#7 padding is missing because the body stopped early.
+      return new Response(good.slice(0, 16));
+    }
+    return new Response(good);
+  });
+  vi.stubGlobal('fetch', reads);
+  const progress: DownloadProgress[] = [];
+  const job = runDownloadJob(jobOptions({ onProgress: p => progress.push(p) }));
+  await vi.waitFor(() => expect(attempts).toBe(1));
+  expect(await cache.keys()).toHaveLength(0);
+  expect(progress.at(-1)?.current).toBe(0);
+  await job;
+  expect(attempts).toBe(2);
+  expect(reads.mock.calls.filter(([url]) => String(url).endsWith('s0.ts'))[1][1]).toMatchObject({ cache: 'reload' });
+  expect(progress.at(-1)?.status).toBe('done');
 });

@@ -440,7 +440,7 @@ export default function ShortDramaPage() {
     const initial = item.episodes.find(row => !row.locked && row.index === preferred) || item.episodes.find(row => !row.locked);
     if (!initial) throw new Error('这部短剧暂无可播放分集。');
     setEpisode(index || initial.index);
-    await window.libreTVDesktop!.hongguoBridge('play', { id: item.seriesId, episode: index, account: !index && resumeAccount });
+    await window.libreTVDesktop!.hongguoBridge('play', { id: item.seriesId, episode: index, account: !index && resumeAccount, recommendation: fromFeed });
   };
 
   const openCard = async (card: HongguoCard, autoplay: boolean, fromFeed = feed, localOnly = false) => {
@@ -648,7 +648,7 @@ export default function ShortDramaPage() {
     const endPlayback = beginPlayback();
     setActionError('');
     try {
-      await launchPlayback(detail, index);
+      await launchPlayback(detail, index, tab === 'feed');
       if (seq !== detailRequest.current) {
         await window.libreTVDesktop!.hongguoBridge('back', undefined);
         return;

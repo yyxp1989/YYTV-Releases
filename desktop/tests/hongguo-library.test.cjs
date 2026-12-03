@@ -228,7 +228,7 @@ test('the host adapts catalog and native player calls without forwarding arbitra
   assert.equal(result.hasMore, true);
   assert.deepEqual(calls[0], ['catalog', { category: 'must-watch-real-drama', page: 1 }]);
   await hongguoBridge(host, 'play', { id: '12345', episode: 3 });
-  assert.deepEqual(calls[1], ['play-series', { seriesId: '12345', vidIndex: 3, resume: false }]);
+  assert.deepEqual(calls[1], ['play-series', { seriesId: '12345', vidIndex: 3, resume: false, recommendation: false }]);
   const pending = (await hongguoBridge(host, 'discover', { group: 'all', board: 'subscribe', page: 1 })).rows[0];
   assert.deepEqual([pending.seriesId, pending.upcoming, pending.expected], ['', true, '预计12月18日上线']);
   await assert.rejects(hongguoBridge(host, 'discover', { group: 'comic', board: 'must-watch', page: 1 }));
@@ -267,4 +267,18 @@ test('manual watched updates accept only a valid series and explicit boolean', a
     { id: '7630123456789012345', watched: true });
   await assert.rejects(hongguoBridge(host, 'set-watched', { id: '7630123456789012345', watched: 'true' }));
   await assert.rejects(hongguoBridge(host, 'set-watched', { id: 'not-a-series', watched: true }));
+});
+
+test('play bridge forwards recommendation origin and preserves account resume for ordinary viewing', async () => {
+  const calls = [];
+  const host = { invoke(...args) { calls.push(args); return { success: true }; } };
+  const id = '7690000000000000001';
+  await hongguoBridge(host, 'play', { id, episode: 12, recommendation: true, account: true });
+  await hongguoBridge(host, 'play', { id, account: true });
+  await hongguoBridge(host, 'play', { id, episode: 1 });
+  assert.deepEqual(calls, [
+    ['play-series', { seriesId: id, vidIndex: 12, resume: false, recommendation: true }],
+    ['play-account-history', id],
+    ['play-series', { seriesId: id, vidIndex: 1, resume: false, recommendation: false }],
+  ]);
 });

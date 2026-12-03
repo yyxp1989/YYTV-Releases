@@ -1,12 +1,12 @@
 import type { AdultSection } from './adult-catalog';
-import { belongsToHSection, sourceSupportsHSection } from './adult-source-policy';
+import { belongsToHSection, sourceSupportsHSection, sourcesForHSection } from './adult-source-policy';
 import { api } from './client-api';
 import { catalogYear, sameTitle, matchingCandidates } from './catalog';
-import { sourceSupportsKind, isAnimeEpisodeReference, type SourceMediaKind } from './source-policy';
+import { sourceSupportsKind, sourcesForKind, type SourceMediaKind } from './source-policy';
 import { qualityKey } from './quality';
 import { resolveSource, selectedVodSources, useAppStore } from './store';
 import type { PlaybackProbe, SearchResultItem, SourceConfig, VideoDetail } from './types';
-import { isPreviewLabel } from './following';
+import { isExtraLabel, isPreviewLabel } from './following';
 
 export interface EpisodeTarget { index: number; label?: string; count: number }
 export interface PlaybackChoice { item: SearchResultItem; source: SourceConfig; detail: VideoDetail; index: number; url: string; probe: PlaybackProbe }
@@ -37,23 +37,30 @@ export function episodeIdentity(label?: string): string | undefined {
   return match ? `${Number(match[1])}:${match[2].replace(/\s+/g, '')}` : undefined;
 }
 
-export function matchEpisode(target: EpisodeTarget, detail: VideoDetail): number | undefined {
+const featureLabel = (label: string) => /^(?:正片|高清|超清|蓝光|全片|电影|完整版|HD|FHD|UHD|[248]K|(?:480|540|576|720|1080|1440|2160)P)*$/i
+  .test(label.normalize('NFKC').replace(/[\s._-]/g, ''));
+
+export function matchEpisode(target: EpisodeTarget, detail: VideoDetail, kind?: SourceMediaKind): number | undefined {
   const labels = detail.episodeLabels;
   if (target.label && isPreviewLabel(target.label)) {
     const exact = labels?.findIndex((label) => label === target.label);
     return exact !== undefined && exact >= 0 ? exact : detail.episodes.length === 1 && isPreviewLabel(`${labels?.[0] || ''} ${detail.videoInfo.remarks || ''}`) ? 0 : undefined;
   }
-  if (target.count === 1 && detail.episodes.length === 1) {
-    return isPreviewLabel(`${labels?.[0] || ''} ${detail.videoInfo.remarks || ''}`) || /花絮|解说/.test(labels?.[0] || '') ? undefined : 0;
+  if (target.count === 1 && target.index === 0 && detail.episodes.length === 1) {
+    const label = labels?.[0] || '';
+    if (isPreviewLabel(`${label} ${detail.videoInfo.remarks || ''}`) || isExtraLabel(label)) return undefined;
+    if (kind === 'movie' || ((!target.label || featureLabel(target.label)) && featureLabel(label))) return 0;
+    if (episodeIdentity(target.label) && !label.trim()) return undefined;
+  }
+  if (kind === 'movie' && (!target.label || featureLabel(target.label))) {
+    const full = labels?.flatMap((label, index) => featureLabel(label) && detail.episodes[index] ? [index] : []);
+    if (full?.length === 1) return full[0];
   }
   const expected = episodeIdentity(target.label) ?? (!target.label ? `${target.index + 1}:` : undefined);
-  if (expected && labels?.length) {
-    const index = labels.findIndex((label) => episodeIdentity(label) === expected);
-    return index >= 0 ? index : undefined;
-  }
-  // 正片、语言版本或命名特别篇可能没有数字集号；只接受唯一的同名条目，不能猜索引。
-  if (target.label && labels?.length) {
-    const matches = labels.flatMap((label, index) => label.trim() === target.label!.trim() && detail.episodes[index] ? [index] : []);
+  if (labels?.length) {
+    // 剧集编号和特别篇都必须唯一匹配，避免换源后播错集。
+    const matches = labels.flatMap((label, index) => detail.episodes[index] &&
+      (expected ? episodeIdentity(label) === expected : label.trim() === target.label?.trim()) ? [index] : []);
     return matches.length === 1 ? matches[0] : undefined;
   }
   // 缺少集名时仅接受相同长度的目录，禁止「第 N 集不存在就退回第 1 集」。
@@ -74,38 +81,87 @@ export function comparePlayback(a: PlaybackProbe, b: PlaybackProbe): number {
 
 const metrics = new Map<string, { probe: PlaybackProbe; time: number }>();
 
-type PlaybackOptions = { signal?: AbortSignal; exclude?: Set<string>; position?: number; duration?: number; budgetMs?: number; graceMs?: number; kind?: SourceMediaKind; hSection?: AdultSection; year?: string };
+type PlaybackOptions = {
+  signal?: AbortSignal; exclude?: Set<string>; position?: number; duration?: number;
+  budgetMs?: number; graceMs?: number; kind?: SourceMediaKind; hSection?: AdultSection; title?: string; year?: string;
+};
+
+export function enabledPlaybackSources(kind?: SourceMediaKind, hSection?: AdultSection) {
+  const enabled = selectedVodSources({ ...useAppStore.getState(), sourceHealth: undefined });
+  return hSection ? sourcesForHSection(enabled, hSection) : sourcesForKind(enabled, kind);
+}
+
+export async function searchPlaybackMatches(title: string, year: string | undefined, sources: SourceConfig[],
+  options: Pick<PlaybackOptions, 'signal' | 'kind' | 'hSection'>) {
+  if (!title || !sources.length) return [];
+  const { list } = await api.search(title, sources, useAppStore.getState().yellowFilter, { ...options, includeBackups: true });
+  return matchingCandidates(list, title, year);
+}
+
+export async function inspectPlaybackCandidate(item: SearchResultItem, source: SourceConfig, target: EpisodeTarget,
+  options: Pick<PlaybackOptions, 'signal' | 'kind' | 'hSection' | 'year' | 'position'>) {
+  const { kind, hSection, signal } = options;
+  const detail = await api.detail(item.vodId, source, signal, kind, false, hSection);
+  const year = catalogYear(options.year || item.year), actualYear = catalogYear(detail.videoInfo.year);
+  if (!sameTitle(detail.videoInfo.title || item.name, item.name) || (year && actualYear && year !== actualYear)) {
+    throw new Error('片源详情的片名或年份不一致');
+  }
+  const index = matchEpisode(target, detail, kind);
+  if (index === undefined || !detail.episodes[index]) return { detail };
+  const url = await api.resolvePlayback(detail.episodes[index], signal, kind);
+  const probe = await api.playbackProbe(url, signal, (options.position || 0) > 10);
+  return { detail, index, url, probe };
+}
+
 export async function choosePlayback(items: SearchResultItem[], target: EpisodeTarget, options: PlaybackOptions = {}): Promise<PlaybackChoice> {
-  const state = useAppStore.getState();
-  const preferred = items.filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return source?.preferred === true && sourceSupportsKind(source, options.kind) && !options.exclude?.has(item.sourceKey) && !options.exclude?.has(keyOf(item)); });
-  if (!preferred.length) return chooseCandidates(items, target, options);
-  try { return await chooseCandidates(preferred, target, { ...options, budgetMs: Math.min(options.budgetMs || 8500, 6500) }); }
+  const excluded = (item: SearchResultItem) => options.exclude?.has(item.sourceKey) || options.exclude?.has(keyOf(item));
+  const known = items.filter(item => !excluded(item));
+  const checked = new Set<string>();
+  try { return await chooseInPriorityOrder(known, target, options, checked); }
   catch (error) {
     options.signal?.throwIfAborted();
-    let backups = items.filter(item => { const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName }); return !!source && source.preferred !== true && sourceSupportsKind(source, options.kind) && !options.exclude?.has(item.sourceKey) && !options.exclude?.has(keyOf(item)); });
-    if (!backups.length && options.kind !== 'adult') {
-      const store = useAppStore.getState();
-      const sources = selectedVodSources(store).filter(source => source.preferred !== true && sourceSupportsKind(source, options.kind));
-      if (sources.length) {
-        const result = await api.search(items[0].name, sources, store.yellowFilter, { signal: options.signal, kind: options.kind, includeBackups: true });
-        backups = matchingCandidates(result.list, items[0].name, options.year || items[0].year);
-      }
-    }
-    if (!backups.length) throw error;
-    return chooseCandidates(backups, target, options);
+    if (!(error instanceof NoPlayableEpisodeError)) throw error;
   }
+  // An early search result may only contain preferred sources or a partially completed search.
+  // Make the same enabled sources as the manual picker available after the current pool fails.
+  if (options.kind === 'adult' && (!options.hSection || options.hSection === 'short')) throw new NoPlayableEpisodeError();
+  const sources = enabledPlaybackSources(options.kind, options.hSection);
+  const title = options.title || items[0]?.name || '';
+  const year = options.year || items[0]?.year;
+  const searchSignal = AbortSignal.timeout(12_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, searchSignal]) : searchSignal;
+  const found = await searchPlaybackMatches(title, year, sources.filter(source => !options.exclude?.has(source.key)), { ...options, signal });
+  const extra = found.filter(item => !excluded(item) && !checked.has(keyOf(item)));
+  return chooseInPriorityOrder(extra, target, options, checked);
 }
-async function chooseCandidates(items: SearchResultItem[], target: EpisodeTarget, options: PlaybackOptions): Promise<PlaybackChoice> {
+
+async function chooseInPriorityOrder(items: SearchResultItem[], target: EpisodeTarget, options: PlaybackOptions, checked: Set<string>): Promise<PlaybackChoice> {
   const state = useAppStore.getState();
-  const candidates = items.filter((item) => !options.exclude?.has(keyOf(item)) && !options.exclude?.has(item.sourceKey)).slice(0, 30)
+  const preferred = new Set(items.filter(item => {
+    const source = resolveSource(state, item.sourceKey, { url: item.sourceUrl, name: item.sourceName });
+    return source?.preferred === true && sourceSupportsKind(source, options.kind);
+  }));
+  if (preferred.size) {
+    try { return await chooseCandidates([...preferred], target, { ...options, budgetMs: Math.min(options.budgetMs ?? 8500, 6500) }, checked); }
+    catch (error) {
+      options.signal?.throwIfAborted();
+      if (!(error instanceof NoPlayableEpisodeError)) throw error;
+    }
+  }
+  return chooseCandidates(items.filter(item => !preferred.has(item)), target, options, checked);
+}
+
+async function chooseCandidates(items: SearchResultItem[], target: EpisodeTarget, options: PlaybackOptions, checked: Set<string>): Promise<PlaybackChoice> {
+  const state = useAppStore.getState();
+  const candidates = [...new Map(items.map(item => [keyOf(item), item])).values()]
     .sort((a, b) => {
       const recent = (item: SearchResultItem) => { const value = metrics.get(keyOf(item)); return value && Date.now() - value.time < 60_000 ? value.probe : undefined; };
       const pa = recent(a); const pb = recent(b);
       const qa = state.qualityMap[qualityKey(a.sourceKey, a.vodId)]?.height || 0;
       const qb = state.qualityMap[qualityKey(b.sourceKey, b.vodId)]?.height || 0;
       return (pa && pb ? comparePlayback(pa, pb) : Number(Boolean(pb?.playable)) - Number(Boolean(pa?.playable))) || qb - qa;
-    });
-  if (!candidates.length) throw new Error('没有其他匹配的播放源');
+    }).slice(0, 30);
+  if (!candidates.length) throw new NoPlayableEpisodeError();
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   return new Promise((resolve, reject) => {
@@ -130,15 +186,10 @@ async function chooseCandidates(items: SearchResultItem[], target: EpisodeTarget
         const source = resolveSource(useAppStore.getState(), item.sourceKey, { url: item.sourceUrl, name: item.sourceName });
         if (!source || !sourceSupportsKind(source, options.kind) || (options.hSection &&
           (!sourceSupportsHSection(source, options.hSection) || !belongsToHSection(item, source, options.hSection)))) continue;
+        checked.add(keyOf(item));
         try {
-          const detail = await api.detail(item.vodId, source, signal, options.kind, false, options.hSection);
-          if (!sameTitle(detail.videoInfo.title || item.name, item.name)) continue;
-          if (catalogYear(options.year || item.year) && catalogYear(detail.videoInfo.year) && catalogYear(options.year || item.year) !== catalogYear(detail.videoInfo.year)) continue;
-          const index = matchEpisode(target, detail);
-          if (index === undefined) continue;
-          const reference = detail.episodes[index];
-          const url = isAnimeEpisodeReference(reference) ? await api.resolvePlayback(reference, signal, options.kind) : reference;
-          const probe = await api.playbackProbe(url, signal, (options.position || 0) > 10);
+          const { detail, index, url, probe } = await inspectPlaybackCandidate(item, source, target, { ...options, signal });
+          if (index === undefined || !url || !probe) continue;
           if (finished || signal.aborted) return;
           metrics.set(keyOf(item), { probe, time: Date.now() });
           if (metrics.size > 200) metrics.delete(metrics.keys().next().value!);

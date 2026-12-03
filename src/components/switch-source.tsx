@@ -6,10 +6,8 @@ import { lockBodyScroll } from '@/lib/body-scroll-lock';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { sourcesForKind, type SourceMediaKind } from '@/lib/source-policy';
-import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem, VideoDetail, PlaybackProbe } from '@/lib/types';
-import { matchingCandidates } from '@/lib/catalog';
-import { comparePlayback, matchEpisode } from '@/lib/auto-playback';
+import { comparePlayback, inspectPlaybackCandidate, matchEpisode, searchPlaybackMatches } from '@/lib/auto-playback';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { useAppStore } from '@/lib/store';
 import { useVodSources } from './use-vod-sources';
@@ -42,13 +40,12 @@ export interface SourceCandidate {
 /** 候选条目的稳定标识：选中态必须绑它，绑数组下标会在测速结果重排后指错源 */
 const candidateKey = (c: SourceCandidate) => `${c.source.key}_${c.result.vodId}`;
 
-async function measureCandidate(candidate: SourceCandidate, target: { index: number; label?: string; count?: number }, signal: AbortSignal, kind?: SourceMediaKind, hSection?: AdultSection): Promise<SourceCandidate> {
+async function measureCandidate(candidate: SourceCandidate, target: { index: number; label?: string; count?: number },
+  signal: AbortSignal, kind?: SourceMediaKind, hSection?: AdultSection, year?: string): Promise<SourceCandidate> {
   try {
-    const detail = await api.detail(candidate.result.vodId, candidate.source, signal, kind, false, hSection);
-    const index = matchEpisode({ ...target, count: target.count || detail.episodes.length }, detail);
-    if (index === undefined) return { ...candidate, detail, media: undefined, episodes: detail.episodes.length, ok: false, error: '没有匹配的当前集' };
-    const resolved = await api.resolvePlayback(detail.episodes[index], signal, kind ?? (candidate.source.scope === 'anime' || candidate.result.typeName === '动漫' ? 'anime' : undefined));
-    const media = await api.playbackProbe(resolved, signal);
+    const { detail, probe: media } = await inspectPlaybackCandidate(candidate.result, candidate.source,
+      { ...target, count: target.count ?? 0 }, { signal, kind, hSection, year });
+    if (!media) return { ...candidate, detail, media: undefined, episodes: detail.episodes.length, ok: false, error: '没有匹配的当前集' };
     return { ...candidate, detail, episodes: detail.episodes.length, media, ok: media.playable, ms: media.latencyMs, error: media.error };
   } catch (error) { return { ...candidate, media: undefined, ok: false, error: error instanceof Error ? error.message : '视频连接失败' }; }
 }
@@ -126,14 +123,14 @@ export function SwitchSourceModal({
       // 1) 并行搜索所有选中源
       setPhase('searching');
       try {
-        const { list } = await api.search(currentTitle, sources, store.yellowFilter, { signal: controller.signal, kind, hSection, includeBackups: true });
+        const list = await searchPlaybackMatches(currentTitle, currentYear, sources, { signal: controller.signal, kind, hSection });
         if (cancelled) return;
 
         // 标点归一化后精确匹配，排除解说、续集和其他年份的翻拍。
         const title = currentTitle.trim();
         const matched: SourceCandidate[] = [];
         for (const s of sources) {
-          const hits = matchingCandidates(list.filter((r) => r.sourceKey === s.key), currentTitle, currentYear);
+          const hits = list.filter(r => r.sourceKey === s.key);
           const exact =
             hits.find((r) => (r.name || '').trim() === title) ??
             hits[0];
@@ -147,7 +144,7 @@ export function SwitchSourceModal({
         await Promise.all(Array.from({ length: Math.min(3, matched.length) }, async () => {
           while (cursor < matched.length && !controller.signal.aborted) {
             const index = cursor++;
-            measured[index] = await measureCandidate(matched[index], { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind, hSection);
+            measured[index] = await measureCandidate(matched[index], { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind, hSection, currentYear);
           }
         }));
         if (cancelled) return;
@@ -242,7 +239,7 @@ export function SwitchSourceModal({
     const controller = new AbortController();
     retestAbortRef.current = controller;
     try {
-      const measured = await measureCandidate(c, { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind, hSection);
+      const measured = await measureCandidate(c, { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind, hSection, currentYear);
       if (controller.signal.aborted) return;
       setCandidates((prev) => prev.map((x) => candidateKey(x) === key ? measured : x));
       if (measured.media?.height) useAppStore.getState().setQuality({ [qualityKey(c.source.key, c.result.vodId)]: { height: measured.media.height, from: 'probe', timestamp: Date.now() } });
@@ -259,7 +256,7 @@ export function SwitchSourceModal({
       toast('该源无可用播放资源', 'warning');
       return;
     }
-    const targetIndex = c.detail ? matchEpisode({ index: currentIndex, label: episodeLabel, count: episodeCount || c.episodes }, c.detail) : undefined;
+    const targetIndex = c.detail ? matchEpisode({ index: currentIndex, label: episodeLabel, count: episodeCount ?? 0 }, c.detail, kind) : undefined;
     if (targetIndex === undefined) { toast('该源没有匹配的当前集，请选择其他来源', 'warning'); return; }
     onClose();
     if (onSelect) { onSelect(c, targetIndex); return; } // 先关闭面板，避免路由参数变化后弹窗残留旧数据

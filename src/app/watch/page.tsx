@@ -186,6 +186,11 @@ function WatchContent() {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+  const episodeTarget = {
+    index: currentIndex,
+    label: searchParams.get('episode') || detailQuery.data?.episodeLabels?.[currentIndex],
+    count: Number(searchParams.get('count')) || episodes.length || (playbackKind === 'movie' ? 1 : 0),
+  };
 
   const snapshot = () => ({
     position: playerApiRef.current?.getCurrentTime() || Number(searchParams.get('position')) || 0,
@@ -200,7 +205,7 @@ function WatchContent() {
     year: searchParams.get('year') || detailQuery.data?.videoInfo.year,
     context: searchParams.get('context') || '',
     current: { sourceKey, vodId, name: videoTitle, sourceName: source?.name || '', sourceUrl: source?.url },
-    episode: { index: currentIndex, label: searchParams.get('episode') || detailQuery.data?.episodeLabels?.[currentIndex], count: Number(searchParams.get('count')) || episodes.length },
+    episode: episodeTarget,
     snapshot,
     onSwitch: (choice, context, position, duration) => {
       const sp = new URLSearchParams(searchParams.toString());
@@ -216,8 +221,11 @@ function WatchContent() {
   const recoverSource = autoSource.recover;
   useEffect(() => {
     const playbackError = playbackQuery.isError || hgPlaybackQuery.isError;
-    if (allowed && automatic && (detailQuery.isError || playbackError) && !currentUrl) recoverSource(playbackError ? '播放地址解析失败' : '剧集目录加载失败');
-  }, [allowed, automatic, detailQuery.isError, playbackQuery.isError, hgPlaybackQuery.isError, currentUrl, recoverSource]);
+    const emptyDirectory = detailQuery.isSuccess && !currentReference;
+    if (allowed && automatic && !currentUrl && (detailQuery.isError || playbackError || emptyDirectory)) {
+      recoverSource(playbackError ? '播放地址解析失败' : emptyDirectory ? '当前源没有播放地址' : '剧集目录加载失败');
+    }
+  }, [allowed, automatic, detailQuery.isError, detailQuery.isSuccess, playbackQuery.isError, hgPlaybackQuery.isError, currentReference, currentUrl, recoverSource]);
   const playbackUrl = (url: string) => hgReference ? url : (automatic || needsResolution) && url && !url.startsWith('/api/proxy') ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
 
   const currentEpisodeLabel = detailQuery.data?.episodeLabels?.[currentIndex] || searchParams.get('episode') || '';
@@ -256,7 +264,7 @@ function WatchContent() {
     let reference = currentReference;
     if (!needsResolution && source && vodId) {
       const detail = await api.detail(vodId, source, signal, playbackKind, true, explicitHSection);
-      const index = matchEpisode({ index: currentIndex, label: currentEpisodeLabel || undefined, count: episodes.length || Number(searchParams.get('count')) || 1 }, detail);
+      const index = matchEpisode({ index: currentIndex, label: currentEpisodeLabel || undefined, count: episodes.length || Number(searchParams.get('count')) || 1 }, detail, playbackKind);
       if (index === undefined) return undefined;
       reference = detail.episodes[index];
     }
@@ -445,9 +453,9 @@ function WatchContent() {
   const episodeList = <PlayerEpisodeList count={episodes.length} current={currentIndex} labels={detailQuery.data?.episodeLabels} reversed={reversed} onReverse={() => setReversed(value => !value)} onPick={pickEpisode} loading={detailQuery.isLoading} error={detailQuery.isError} />;
   const sourcePanel = switchOpen && <SwitchSourceModal
     kind={playbackKind} hSection={hSection} embedded={!!overlayTarget} currentTitle={videoTitle} currentSourceKey={sourceKey} currentVodId={vodId}
-    currentIndex={currentIndex} currentYear={searchParams.get('year') || detailQuery.data?.videoInfo.year}
-    episodeLabel={searchParams.get('episode') || detailQuery.data?.episodeLabels?.[currentIndex]}
-    episodeCount={Number(searchParams.get('count')) || episodes.length}
+    currentIndex={episodeTarget.index} currentYear={searchParams.get('year') || detailQuery.data?.videoInfo.year}
+    episodeLabel={episodeTarget.label}
+    episodeCount={episodeTarget.count}
     onSelect={(candidate, index) => {
       autoSource.cancel(); const saved = snapshot();
       const sp = new URLSearchParams(buildWatchUrl({ sourceKey: candidate.source.key, vodId: candidate.result.vodId, index, title: videoTitle, sourceUrl: candidate.source.url, detail: candidate.source.detail, kind: adult ? 'adult' : videoKind }).split('?')[1]);

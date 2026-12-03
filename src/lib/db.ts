@@ -80,7 +80,7 @@ export interface SegmentMetaEntry {
   video?: CacheVideoIdentity;
 }
 
-export type DownloadStatus = 'waiting' | 'downloading' | 'paused' | 'completed' | 'error';
+export type DownloadStatus = 'waiting' | 'downloading' | 'processing' | 'paused' | 'completed' | 'error';
 
 export interface DownloadTaskEntry {
   sourceKey?: string;
@@ -91,6 +91,7 @@ export interface DownloadTaskEntry {
   /** 输出格式 */
   format: 'TS' | 'MP4';
   status: DownloadStatus;
+  message?: string;
   finished: number;
   total: number;
   errorNum: number;

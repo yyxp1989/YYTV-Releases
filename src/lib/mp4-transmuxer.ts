@@ -137,6 +137,7 @@ export class StreamingTransmuxer {
   async finish(): Promise<void> {
     this.transmuxer.flush();
     await this.writeChain;
+    if (!this.segmentCount) throw new Error('分片未能转为 MP4，请尝试更换片源');
     await this.writer?.close?.();
   }
 

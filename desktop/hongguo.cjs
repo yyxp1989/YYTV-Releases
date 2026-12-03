@@ -551,6 +551,14 @@ class Hongguo {
       }
       return true;
     }
+    if (name === 'playback-failure') {
+      const { episode, code, quality, action, phase } = value || {};
+      if (!Number.isSafeInteger(episode) || episode < 1 || episode > 10000 || ![2, 3, 4].includes(code)
+        || !['1080p', '720p', 'auto'].includes(quality) || !['reconnect', 'downgraded', 'manual'].includes(action)
+        || !['startup', 'playing'].includes(phase)) return null;
+      this.log(`Short drama media failure episode=${episode} code=${code} quality=${quality} phase=${phase} action=${action}`);
+      return true;
+    }
     if (name === 'context') return this.playerContext(target);
     if (name === 'seasons') {
       const result = await this.playerSeasons(target);
@@ -608,6 +616,7 @@ class Hongguo {
       if (!Number.isSafeInteger(value) || value < 1 || value > 10000) throw new Error('无效的短剧集数');
       return this.invoke('play-series', {
         seriesId: target.id, vidIndex: value, resume: name === 'retry', episodeOnly: name === 'episode',
+        recommendation: target.recommendation,
       });
     }
     return null;
@@ -700,7 +709,7 @@ class Hongguo {
 
   async playResolved(target, detail, episode) {
     if (!this.isActivePlayer(target) || !detail.episodes.some(row => !row.locked && (!episode || row.index === episode))) return null;
-    const result = await this.invoke('play-series', { seriesId: detail.seriesId, vidIndex: episode, resume: !episode });
+    const result = await this.invoke('play-series', { seriesId: detail.seriesId, vidIndex: episode, resume: !episode, recommendation: target.recommendation });
     if (result?.success) this.send({ kind: 'season', detail, episode });
     return result;
   }
@@ -1032,7 +1041,9 @@ class Hongguo {
         if (channel === 'account-updated') this.accountUpdated(payload);
         if (channel === 'navigate' && payload?.page === 'player') {
           if (this.playerTarget?.id !== payload.payload?.seriesId) this.playerSeasonSelection = null;
-          this.playerTarget = { id: payload.payload?.seriesId, episode: payload.payload?.vidIndex || 0 };
+          this.playerTarget = { id: payload.payload?.seriesId, episode: payload.payload?.vidIndex || 0,
+            recommendation: payload.payload?.recommendation === true };
+          this.progressTarget = this.playerTarget;
           this.view.webContents.send('yytv:player-target', { ...this.playerTarget, autoplay: this.autoplayEnabled !== false });
           this.send({ kind: 'episode', ...this.playerTarget });
         }
@@ -1132,7 +1143,10 @@ class Hongguo {
         }
         if (channel === 'save-playback-position') {
           view.webContents.ipc.handle(channel, async (event, seriesId, episode, ...progress) => {
-            const result = await handle(event, seriesId, episode, ...progress);
+            const target = host.progressTarget;
+            // Keep the last route through the final pause. Later samples keep the origin of their watch ID.
+            const origin = target?.id === String(seriesId) ? target.recommendation ? 'recommendation' : 'regular' : null;
+            const result = await handle(event, seriesId, episode, progress[0], progress[1], origin);
             const key = seriesId + ':' + episode;
             if (result?.success) {
               const changed = key !== host.lastEpisode;

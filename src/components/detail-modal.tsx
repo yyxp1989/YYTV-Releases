@@ -11,7 +11,7 @@ import { sourceSupportsKind, sourcesForKind } from '@/lib/source-policy';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceConfig, VideoDetail, VideoInfo } from '@/lib/types';
 import { aggregateResults, catalogYear, matchingCandidates, sameTitle, type AggregatedGroup } from '@/lib/catalog';
-import { choosePlayback, NoPlayableEpisodeError, playbackCandidateKey, savePlaybackContext } from '@/lib/auto-playback';
+import { choosePlayback, enabledPlaybackSources, NoPlayableEpisodeError, playbackCandidateKey, savePlaybackContext } from '@/lib/auto-playback';
 import { buildWatchUrl, formatTime } from '@/lib/utils';
 import { captureAdultBrowsePosition } from '@/lib/adult-navigation';
 import { adultSectionOf, hasAdultCatalogMetadata, uniqueAdultTags, type AdultSection } from '@/lib/adult-catalog';
@@ -142,8 +142,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     const signal = controller.signal;
     const searchSources = sourcesForKind(sources || [], mediaKind);
     const eligibleKeys = new Set(searchSources.map(source => source.key));
-    const isEligible = (candidate: SearchResultItem) => {
-      if (sources && !eligibleKeys.has(candidate.sourceKey)) return false;
+    const isEligible = (candidate: SearchResultItem, keys = eligibleKeys) => {
+      if (sources && !keys.has(candidate.sourceKey)) return false;
       const source = resolveSource(useAppStore.getState(), candidate.sourceKey, { url: candidate.sourceUrl, name: candidate.sourceName });
       return !!source && (hSection ? sourceSupportsHSection(source, hSection) && belongsToHSection(candidate, source, hSection) : sourceSupportsKind(source, mediaKind));
     };
@@ -152,14 +152,14 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     const report = (value: DetailProgress) => {
       if (!signal.aborted && !finished) setProgress(value);
     };
-    const lookup = (title: string, stage: string, includeBackups = false) => {
-      const total = searchSources.length;
+    const lookup = (title: string, stage: string, includeBackups = false, availableSources = searchSources) => {
+      const total = availableSources.length;
       const checked = new Set<string>();
       report({ stage, completed: 0, total });
-      return api.search(title, searchSources, store.yellowFilter, {
+      return api.search(title, availableSources, store.yellowFilter, {
         signal, kind: mediaKind, includeBackups, hSection,
         onSource: outcome => {
-          const source = searchSources.find(source => source.key === outcome.sourceKey);
+          const source = availableSources.find(source => source.key === outcome.sourceKey);
           if (!source) return;
           checked.add(source.key);
           report({ stage, completed: checked.size, total, activity: `刚查完 ${source.name}` });
@@ -173,7 +173,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     setLoading(true); setProgress(null); setError(''); setDetail(null); setResolvedItem(null); setVersions([]); setStreamedSynopsis(undefined);
     void (async () => {
       try {
-        let matches = (candidates || (initialItem ? [initialItem] : [])).filter(isEligible);
+        let matches = (candidates || (initialItem ? [initialItem] : [])).filter(candidate => isEligible(candidate));
         const title = lookupTitle || (!matches.length ? initialItem?.name : undefined);
         if (title && !searchSources.length && !matches.length) throw new Error(NO_MATCHING_VOD_SOURCES);
         const match = (list: SearchResultItem[]) => recommendation?.releaseYears ? actorPlaybackCandidates(list, recommendation)
@@ -199,8 +199,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
             matches = [...new Map([...fresh, ...matches].map(candidate => [`${candidate.sourceKey}:${candidate.vodId}`, candidate])).values()];
           } catch { controller.signal.throwIfAborted(); }
         }
-        matches = matches.filter(isEligible);
-        if (!matches.length && title && hasPreferredSources) matches = match((await lookup(title, '查找其他已绑定的源', true)).list).filter(isEligible);
+        matches = matches.filter(candidate => isEligible(candidate));
+        if (!matches.length && title && hasPreferredSources) matches = match((await lookup(title, '查找其他已绑定的源', true)).list).filter(candidate => isEligible(candidate));
         signal.throwIfAborted();
         const groups = aggregateResults(matches, { separateSameSourceTitles: inAdult });
         if (groups.length > 1 && !version) { setVersions(groups); return; }
@@ -212,14 +212,16 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
         const candidateSynopsis = (selectedManual ? [selectedManual] : list).find(candidate => candidate.desc)?.desc;
         if (candidateSynopsis) setStreamedSynopsis(candidateSynopsis);
         // 目录先从少量候选中取回；播放时另行验证所选集的真实分片。
-        const directoryCandidates = selectedManual ? [selectedManual] : list;
+        const directoryCandidates = selectedManual ? [selectedManual] : [...list];
+        let searchedBackups = false;
         let checked = 0;
-        for (let offset = 0; offset < directoryCandidates.length; offset += 3) {
+        for (let offset = 0; offset < directoryCandidates.length;) {
           signal.throwIfAborted();
           const batch = new AbortController();
           const directorySignal = AbortSignal.any([signal, batch.signal]);
           let graceTimer: ReturnType<typeof setTimeout> | undefined;
           const pending = new Set(directoryCandidates.slice(offset, offset + 3));
+          offset += pending.size;
           const updateDirectoryProgress = () => {
             const names = [...new Set(Array.from(pending, candidate => candidate.sourceName).filter(Boolean))];
             report({
@@ -250,6 +252,19 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
             return;
           } catch { if (signal.aborted) return; }
           finally { clearTimeout(graceTimer); batch.abort(); }
+          if (offset >= directoryCandidates.length && !searchedBackups && automatic && !selectedManual && hSection !== 'short') {
+            searchedBackups = true;
+            const title = selected?.name || directoryCandidates[0].name;
+            const year = selected?.year || initialItem?.year;
+            const seen = new Set(directoryCandidates.map(playbackCandidateKey));
+            const fallbackSources = enabledPlaybackSources(mediaKind, hSection);
+            const fallbackKeys = new Set(fallbackSources.map(source => source.key));
+            const all = await lookup(title, '补查播放源', true, fallbackSources);
+            const extra = matchingCandidates(all.list, title, year).filter(candidate =>
+              isEligible(candidate, fallbackKeys) && !seen.has(playbackCandidateKey(candidate)));
+            directoryCandidates.push(...extra);
+            if (extra.length) setPool([...directoryCandidates]);
+          }
         }
         throw new Error('暂时无法获取剧集目录，请稍后重试或换源');
       } catch (err) {
@@ -362,7 +377,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
       if (autoEnabled && (!canStartHg || pool.length > 1)) {
         try {
           selected = await choosePlayback(pool, { index, label: targetLabel, count: detail.episodes.length }, {
-            signal: controller.signal, kind: mediaKind || knownMediaKind(followIdentity.kind), hSection,
+            signal: controller.signal, kind: mediaKind || knownMediaKind(followIdentity.kind), hSection, title: item.name,
             year: recommendation?.releaseYears?.includes(item.year || '') ? item.year : followIdentity.year,
           });
         } catch (error) {
@@ -375,7 +390,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
       if (hSection) sp.set('hSection', hSection);
       sp.set('auto', autoEnabled ? '1' : '0');
       const context = savePlaybackContext(inAdult && initialItem ? [initialItem, ...pool.filter(candidate =>
-        playbackCandidateKey(candidate) !== playbackCandidateKey(initialItem))] : pool);
+        playbackCandidateKey(candidate) !== playbackCandidateKey(initialItem))] : [selected.item, ...pool.filter(candidate =>
+        playbackCandidateKey(candidate) !== playbackCandidateKey(selected.item))]);
       sp.set('context', context);
       if (inAdult && initialItem) sp.set('hOrigin', context);
       if (item.year) sp.set('year', item.year);

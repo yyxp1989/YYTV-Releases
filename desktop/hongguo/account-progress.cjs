@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const INTERVAL = 15_000;
 const MAX_DELAY = 5 * 60_000;
 const BATCH_LIMIT = 20;
+const RECOMMENDATION_MIN_EPISODES = 5;
 const MEDIA_ID = /^[1-9]\d{0,18}$/;
 const ACCOUNT_ID = /^[1-9]\d{0,29}$/;
 const WATCH_ID = /^[0-9a-f-]{36}$/i;
@@ -61,6 +62,7 @@ class AccountProgress {
     this.timer = null;
     this.active = typeof id === 'string' && ACCOUNT_ID.test(id) ? {
       id, generation, controller: new AbortController(), delay: INTERVAL, nextAt: this.now(),
+      recommendationEpisodes: new Map(),
       file: path.join(this.directory, createHash('sha256').update(id).digest('hex') + '.json'),
     } : null;
     this.schedule();
@@ -88,14 +90,14 @@ class AccountProgress {
     state.rows = rows;
   }
 
-  capture(sender, series, index, seconds, metadata) {
+  capture(sender, series, index, seconds, metadata, origin = 'regular') {
     const watchId = metadata?.yytvWatchId;
     if (!sender || typeof watchId !== 'string' || !WATCH_ID.test(watchId)) return;
     const seriesId = series?.series_id;
     const vid = series?.episodes?.find(episode => Number(episode.vid_index) === index && !episode.locked)?.vid;
     if (!signed64(seriesId) || !signed64(vid)) return;
     if (metadata.yytvWatchStart === true) {
-      this.bindings.set(sender, { watchId, seriesId, vid, index, state: this.active });
+      this.bindings.set(sender, { watchId, seriesId, vid, index, state: this.active, origin });
     }
     const binding = this.bindings.get(sender);
     const state = binding?.state;
@@ -105,7 +107,15 @@ class AccountProgress {
     const duration = metadata.duration;
     const positionMs = Math.round((Number.isFinite(duration) && duration > 0 ? Math.min(seconds, duration) : seconds) * 1000);
     const row = { seriesId, vid, index, positionMs, at: this.now() };
-    if (!validRow(row)) return;
+    if (!validRow(row) || binding.origin === null) return;
+    if (binding.origin === 'recommendation') {
+      let watched = state.recommendationEpisodes.get(seriesId);
+      if (!watched) state.recommendationEpisodes.set(seriesId, watched = new Set());
+      if (watched.size < RECOMMENDATION_MIN_EPISODES) {
+        if (Number.isFinite(metadata.yytvPlayedSeconds) && metadata.yytvPlayedSeconds >= 3) watched.add(vid);
+        if (watched.size < RECOMMENDATION_MIN_EPISODES) return;
+      }
+    }
     const rows = this.read(state);
     const previous = rows.get(seriesId);
     if ((previous?.vid === vid && Math.abs(previous.positionMs - positionMs) < 1000) ||
