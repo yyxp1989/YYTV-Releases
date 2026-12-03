@@ -12,7 +12,7 @@ export function useBookSubscriptionImport(onError: (message: string) => void, re
   const [result, setResult] = useState<BookSubscriptionImportResult | null>(null);
   useEffect(() => { live.current = true; return () => { live.current = false; controller.current?.abort(); }; }, []);
   const cancel = useCallback(() => controller.current?.abort(), []);
-  const run = useCallback(async (draft: BookSubscriptionDraft, file?: { sources: BookSource[]; name: string }): Promise<BookSubscriptionImportResult | undefined> => {
+  const run = useCallback(async (draft: BookSubscriptionDraft, file?: { sources: BookSource[]; name: string; preserveEnabled?: boolean }): Promise<BookSubscriptionImportResult | undefined> => {
     if (controller.current) return;
     const request = new AbortController(); controller.current = request;
     setActive(true); setResult(null); setPhase(file ? 'probe' : 'fetch'); setProgress({ completed: 0, total: 0, reused: 0 });
@@ -27,7 +27,7 @@ export function useBookSubscriptionImport(onError: (message: string) => void, re
       const reviewed = await reviewSources(sources!, request.signal);
       if (!reviewed?.sources.length) return;
       request.signal.throwIfAborted(); if (live.current) setPhase('probe');
-      const imported = await autoImportBookSubscription(reviewed.sources, subscription, { signal: request.signal, probe: (source, signal) => bookApi<BookSourceHealth>(source, 'probe', {}, signal), onProgress: value => { if (live.current) setProgress(value); } });
+      const imported = await autoImportBookSubscription(reviewed.sources, subscription, { signal: request.signal, preserveEnabled: file?.preserveEnabled, probe: (source, signal) => bookApi<BookSourceHealth>(source, 'probe', {}, signal), onProgress: value => { if (live.current) setProgress(value); } });
       if (live.current) setResult(imported);
       return imported;
     } catch (error) { if (!request.signal.aborted && live.current) onError(error instanceof Error ? error.message : '订阅导入未完成，请重试'); }

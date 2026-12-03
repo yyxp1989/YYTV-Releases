@@ -13,7 +13,7 @@ const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 65;
+const ADAPTER_REVISION = 66;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -2416,19 +2416,39 @@ async function copyRuntime(source, destination) {
 }
 
 async function pruneEmbeddedRuntime(runtime, pkg) {
-  // The embedded module delegates updates to YYTV.
+  // YYTV handles updates, and the renderer bundles Anime4K. Keep the Anime4K MIT license.
   delete pkg.dependencies['electron-updater'];
+  delete pkg.dependencies['anime4k-webgpu'];
   await fs.writeFile(path.join(runtime, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
-  await fs.rm(path.join(runtime, 'node_modules/electron-updater'), { recursive: true, force: true });
-  for (const name of ['app-update.js', 'app-update-installer.js']) {
+
+  // Review this list against the pinned upstream package when updating the adapter.
+  const updaterPackages = [
+    'electron-updater', 'argparse', 'builder-util-runtime', 'fs-extra', 'graceful-fs',
+    'js-yaml', 'jsonfile', 'lazy-val', 'lodash.escaperegexp', 'lodash.isequal',
+    'sax', 'semver', 'tiny-typed-emitter', 'universalify',
+  ];
+  const nodeModules = path.join(runtime, 'node_modules');
+  for (const name of updaterPackages) {
+    await fs.rm(path.join(nodeModules, name), { recursive: true, force: true });
+  }
+  for (const name of ['app-update.js', 'app-update-installer.js', 'hongguo-cancellation-fixture.cjs']) {
     await fs.rm(path.join(runtime, 'src/native', name), { force: true });
+  }
+  await fs.rm(path.join(nodeModules, 'anime4k-webgpu/lib/index.js'), { force: true });
+  // The embedded main process loads Axios's Node build.
+  const axiosDist = path.join(nodeModules, 'axios/dist');
+  for (const entry of await fs.readdir(axiosDist)) {
+    if (entry !== 'node') await fs.rm(path.join(axiosDist, entry), { recursive: true, force: true });
   }
   for (const entry of await fs.readdir(runtime, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath, entry.name);
-    const nativeTest = path.relative(runtime, file).startsWith('src/native' + path.sep)
-      && /\.test\.[cm]?js$/.test(entry.name);
-    if (nativeTest || /\.[cm]?js\.map$/.test(entry.name)) await fs.unlink(file);
+    const relative = path.relative(runtime, file);
+    const nativeTest = relative.startsWith('src/native' + path.sep) && /\.test\.[cm]?js$/.test(entry.name);
+    const dependencyMetadata = relative.startsWith('node_modules' + path.sep)
+      && (/^(?:\.nycrc|\.eslintrc(?:\.js)?|tsconfig\.json)$|\.d\.[cm]?ts$/.test(entry.name)
+        || relative.split(path.sep).includes('.github'));
+    if (nativeTest || dependencyMetadata || /\.[cm]?js\.map$/.test(entry.name)) await fs.unlink(file);
   }
 }
 

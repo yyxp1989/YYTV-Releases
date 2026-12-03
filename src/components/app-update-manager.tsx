@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppUpdateStatus } from '@/lib/app-update';
 import { Icon } from './icon';
-import { openSettings } from './source-manager';
 import { useFocusTrap } from './use-focus-trap';
 
 let snapshot: AppUpdateStatus | null = null;
@@ -100,14 +99,9 @@ export function AppUpdateManager() {
         <div role="status">
           <strong>{status.phase === 'updated' ? 'YYTV 已更新' : '更新暂未完成'}</strong>
           <p>{status.message}</p>
-          {status.phase === 'updated' && <p>建议扫描并清理历史残留</p>}
         </div>
         <div className="update-notice-actions">
           <button type="button" className="btn-ghost" onClick={() => void act('updateDismiss')}>知道了</button>
-          {status.phase === 'updated' && <button type="button" className="server-primary" aria-haspopup="dialog" onClick={() => {
-            openSettings('profile-cleanup');
-            void act('updateDismiss');
-          }}>前往清理</button>}
           {status.phase === 'error' && <button type="button" className="server-primary" onClick={() => setOpen(true)}>查看详情</button>}
         </div>
       </aside>

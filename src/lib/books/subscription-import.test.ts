@@ -30,6 +30,13 @@ it('deduplicates, reuses fresh matching checks and imports only readable candida
   expect((await libraryDB.sourceGroups.get(result.groupId))?.sourceIds).toEqual([a.id, b.id]);
   expect(result.issues.map(issue => issue.source.id)).toEqual([c.id]);
 });
+it('keeps an archived source disabled after a successful subscription probe', async () => {
+  const result = await autoImportBookSubscription([{ ...a, enabled: false }], { name: '数据源包' }, {
+    signal: signal(), preserveEnabled: true, probe: async s => report(s),
+  });
+  expect(result.imported).toBe(1);
+  expect(await libraryDB.sources.get(a.id)).toMatchObject({ enabled: false });
+});
 it('keeps readable partial sources while rejecting pages without actual chapter text', async () => {
   expect(readableBookSource({ ...report(a), status: 'partial' })).toBe(true);
   expect(readableBookSource({ ...report(a, false), status: 'partial' })).toBe(false);

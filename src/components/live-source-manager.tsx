@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '@/lib/store';
 import { useToast } from './toast';
 import { api } from '@/lib/client-api';
+import { enabledLiveSourceRows, liveSourcesFile } from '@/lib/live-source-export';
+import { downloadSourceFile, SOURCE_JSON_FILENAMES } from '@/lib/source-export';
 import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/utils';
 import { SearchInput, SectionTitle, TestBadge, useSourceTests } from './settings-shared';
 import { EmptyState } from './states';
@@ -104,6 +106,12 @@ export function LiveSourceManager() {
     });
   };
 
+  const liveExportRows = enabledLiveSourceRows(store);
+  const exportJson = () => {
+    try { downloadSourceFile(liveSourcesFile(liveExportRows), SOURCE_JSON_FILENAMES.live); }
+    catch (error) { toast(error instanceof Error ? error.message : '无法导出直播源', 'error'); }
+  };
+
   const empty = store.liveEnvSources.length === 0 && store.liveSubscriptions.length === 0;
 
   return (
@@ -111,12 +119,13 @@ export function LiveSourceManager() {
       <SectionTitle
         title="直播源"
         hint={empty ? 'M3U 订阅 · /live 页面播放' : `共 ${store.liveEnvSources.length + store.liveSubscriptions.length} 个 · 已启用 ${store.liveSelectedUrls.length}`}
-        extra={
+        extra={<div className="flex flex-wrap justify-end gap-1.5">
+          {liveExportRows.length > 0 && <button type="button" className="btn-ghost btn-sm" onClick={exportJson}>导出 JSON</button>}
           <button className="btn-primary btn-sm" onClick={() => setAdding(true)}>
             <Icon name="plus" className="w-3.5 h-3.5" />
             添加直播源
           </button>
-        }
+        </div>}
       />
 
       {/* 与点播源一致：由「+ 添加 / 编辑」按钮展开同一表单，而非常驻占位 */}

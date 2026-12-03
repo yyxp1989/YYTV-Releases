@@ -97,6 +97,11 @@ function usage(output) {
 function args(items) { return ['-skP', ...items]; }
 function fileBytes(file) { return (stat(file)?.blocks || 0) * 512; }
 
+function removable(file, info, group) {
+  if (!directory(path.dirname(file))) return false;
+  return group === 'duplicates' ? info.isFile() || info.isSymbolicLink() : directory(file);
+}
+
 class ProfileCleanup {
   constructor(userData, appPath, idFile, locations = {}) {
     this.root = fs.realpathSync(userData);
@@ -142,6 +147,27 @@ class ProfileCleanup {
     }));
   }
 
+  async removeUpdateResiduals() {
+    const report = { removed: 0, skipped: 0 };
+    // Chromium's active caches are handled by the separate manual cleanup.
+    // The updater verifies rollback backups against successful jobs before removing them.
+    for (const group of ['runtime', 'duplicates', 'legacyHghub']) {
+      let items;
+      try { items = this.targets(group); } catch { report.skipped++; continue; }
+      for (const file of items) {
+        try {
+          const info = stat(file);
+          if (!info) continue;
+          if (!removable(file, info, group)) { report.skipped++; continue; }
+          if (group === 'duplicates') await fs.promises.unlink(file);
+          else await fs.promises.rm(file, { recursive: true });
+          report.removed++;
+        } catch (error) { if (error.code !== 'ENOENT') report.skipped++; }
+      }
+    }
+    return report;
+  }
+
   async schedule(groups, returnPath) {
     if (!validGroups(groups) || !this.currentBuild) throw new Error('无效的配置清理范围');
     const nonce = randomUUID();
@@ -177,14 +203,11 @@ class ProfileCleanup {
         }
         for (const file of items) {
           try {
-            if (!directory(path.dirname(file))) { result.skipped++; continue; }
             const info = stat(file);
             if (!info) continue;
-            if (group === 'duplicates') {
-              if (info.isFile() || info.isSymbolicLink()) fs.unlinkSync(file);
-              else { result.skipped++; continue; }
-            } else if (directory(file)) fs.rmSync(file, { recursive: true });
-            else { result.skipped++; continue; }
+            if (!removable(file, info, group)) { result.skipped++; continue; }
+            if (group === 'duplicates') fs.unlinkSync(file);
+            else fs.rmSync(file, { recursive: true });
             result.count++;
             result.bytes += group === 'duplicates' ? info.blocks * 512 : sizes.get(file) || 0;
           } catch { result.skipped++; }

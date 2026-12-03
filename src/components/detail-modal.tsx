@@ -30,6 +30,7 @@ import { EmptyState, ErrorState, Spinner } from './states';
 import { useFocusTrap } from './use-focus-trap';
 import { Icon } from './icon';
 import { FollowButton } from './follow-button';
+import { AdultFavoriteButton } from './adult-favorite-button';
 import type { RecommendItem, RecommendKind } from '@/lib/recommend-catalog';
 import { availabilityFromDetail, inferFollowKind, isPreviewLabel } from '@/lib/following';
 import { withEpisodeMetadata } from '@/lib/follow-episodes';
@@ -373,7 +374,10 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
       const sp = new URLSearchParams(buildWatchUrl({ sourceKey: selected.item.sourceKey, vodId: selected.item.vodId, index: selected.index, title: selected.item.name, sourceUrl: selected.source.url, detail: selected.source.detail, episodeUrl: selected.url, kind: inAdult ? 'adult' : followIdentity.kind }).split('?')[1]);
       if (hSection) sp.set('hSection', hSection);
       sp.set('auto', autoEnabled ? '1' : '0');
-      sp.set('context', savePlaybackContext(pool));
+      const context = savePlaybackContext(inAdult && initialItem ? [initialItem, ...pool.filter(candidate =>
+        playbackCandidateKey(candidate) !== playbackCandidateKey(initialItem))] : pool);
+      sp.set('context', context);
+      if (inAdult && initialItem) sp.set('hOrigin', context);
       if (item.year) sp.set('year', item.year);
       if (targetLabel) sp.set('episode', targetLabel);
       sp.set('count', String(detail.episodes.length));
@@ -396,11 +400,14 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
 
   // 备注与卡片同源，同样归一化，避免同一部剧在两处显示不同文案
   const remarks = formatRemarks(info?.remarks || item.remarks);
-  const section = inAdult ? adultSectionOf(initialItem ?? item) : undefined;
+  const section = inAdult ? hSection ?? adultSectionOf(initialItem ?? item) : undefined;
   const richCatalog = hasAdultCatalogMetadata(section);
   const sameSource = !info || info.sourceKey === item.sourceKey;
   const catalogHg = sameSource ? item.hgMetadata : undefined;
   const detailHg = info?.hgMetadata;
+  const favoriteItem = initialItem && info && sameSource && item.vodId === initialItem.vodId
+    ? { ...initialItem, pic: info.cover || initialItem.pic, hgMetadata: detailHg || initialItem.hgMetadata }
+    : initialItem;
   const hg = richCatalog && detailHg && catalogHg ? {
     ...catalogHg, ...detailHg, counts: { ...catalogHg.counts, ...detailHg.counts },
   } : detailHg ?? catalogHg;
@@ -490,6 +497,8 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
                   <Icon name="play" className="w-5 h-5" />
                   {selecting !== null ? '正在优选…' : loading ? '正在加载…' : primaryLabel}
                 </button>}
+                {section && favoriteItem && <AdultFavoriteButton item={favoriteItem} section={section}
+                  candidates={candidates} variant="detail" />}
                 {!inAdult && <FollowButton item={followIdentity} availability={detailAvailability} />}
                 {!inAdult && watchIdentity.title && versions.length === 0 && <button type="button" className="detail-secondary detail-watched"
                   aria-pressed={markedWatched} disabled={savingWatched || watchState?.key !== watchKey || waitingForIdentity}

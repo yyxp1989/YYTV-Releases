@@ -1,5 +1,5 @@
 import type { HgSourceMeta } from './hg-source';
-import type { VodCollectionMembership } from './vod-collection-format';
+import type { PortableVodTags, VodCollectionMembership } from './vod-collection-format';
 import type { AdultMediaSection } from './adult-catalog';
 
 // 采集站（Apple CMS 资源站）描述
@@ -376,8 +376,10 @@ export interface SourceListPayload {
   /** 订阅列表自带名称 */
   name?: string;
   sources: (Omit<SourceConfig, 'key'> & { enabled?: boolean })[];
-  liveSources: Omit<LiveSourceConfig, 'key'>[];
+  liveSources: (Omit<LiveSourceConfig, 'key'> & { enabled?: boolean })[];
   vodCollections?: VodCollectionMembership[];
+  liveSourceFile?: true;
+  vodTags?: Record<string, PortableVodTags>;
   /** 解析统计（格式、跳过与截断），老数据可能缺失 */
   stats?: SubscriptionParseStats;
   duplicates?: number;

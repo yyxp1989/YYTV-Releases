@@ -1,6 +1,7 @@
-import { isHgSource } from './hg-source';
-import { hostnameOf } from './source-list';
-import { keyBelongsToSubscription, subKeyPrefix } from './store';
+import { isHgSource, normalizeHgSourceMeta } from './hg-source';
+import { hostnameOf, normalizeUrl } from './source-list';
+import { isInDisabledSubscription, keyBelongsToSubscription, subKeyPrefix, type useAppStore } from './store';
+import { sourceIdentity, withSourcePreference } from './source-policy';
 import type { SourceConfig } from './types';
 import type { VodCollection } from './vod-collection-format';
 
@@ -20,4 +21,20 @@ export function listVodCollections(sources: SourceConfig[], subscriptions: { url
     (owner?.collection.rows ?? standalone.rows).push(source);
   }
   return [standalone, ...hgCollections, ...owned.map(row => row.collection)].filter(collection => collection.rows.length);
+}
+
+export function enabledVodCollections(state: Pick<ReturnType<typeof useAppStore.getState>,
+  'envSources' | 'customAPIs' | 'selectedKeys' | 'subscriptions' | 'sourcePreferences'>): VodCollection[] {
+  const enabled = new Set(state.selectedKeys);
+  const seen = new Set<string>();
+  const rows = [...state.envSources, ...state.customAPIs].filter(source => {
+    if (!enabled.has(source.key) || isInDisabledSubscription(state, source.key)) return false;
+    const url = normalizeUrl(source.url, true);
+    if (!url || source.hg && !normalizeHgSourceMeta(source.hg)) return false;
+    const identity = sourceIdentity(url);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  }).map(source => withSourcePreference(source, state.sourcePreferences));
+  return listVodCollections(rows, state.subscriptions);
 }

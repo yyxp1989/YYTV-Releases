@@ -1,6 +1,7 @@
 import type { SourceListPayload, SubscriptionParseStats, SubscriptionSkipReason } from './types';
 import {
   MAX_LIVE_SOURCES,
+  isPortableLiveSourceList,
   MAX_VOD_SOURCES,
   hostnameOf,
   normalizeUrl,
@@ -234,6 +235,7 @@ const HG_PLUGIN_MESSAGE = '此视频源插件格式暂不支持，请导入兼�
 /** Static imports share the same limits, URL policy and duplicate checks as TVBox. */
 export function parseSubscriptionPayload(json: unknown): SourceListPayload {
   const root = recordOf(json);
+  if (isPortableLiveSourceList(root)) return parseSourceListPayload(root);
   if (root && isHghubPlugin(root)) throw new UnsupportedSourceFormatError(HG_PLUGIN_MESSAGE);
   const normalized = normalizeSourceCollections(json);
   if (normalized) return parseTvboxPayload(normalized.payload, normalized.plugins);

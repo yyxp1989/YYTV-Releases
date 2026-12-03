@@ -31,26 +31,31 @@ async function fixture(t) {
 }
 const exists = file => fs.access(file).then(() => true, () => false);
 
-test('keeps exactly the latest rollback pair and removes older Apps, their matching snapshots and completed jobs', async t => {
+test('removes rollback Apps and snapshots through the successful update, leaving the current App and profile', async t => {
   const f = await fixture(t);
   await f.write(path.join(f.userData, 'IndexedDB/current'), { position: 555 });
   await f.write(path.join(f.userData, 'Sources/legacy-presets.json'), { saved: true });
   const manual = path.join(f.userData, 'Backups/manual-export'), migration = path.join(f.userData, 'Backups/before-directory-migration-example');
   await fs.mkdir(manual); await fs.mkdir(migration);
-  const report = await f.prune(); assert.equal(report.removed.length, 6);
-  for (const row of [f.old, f.middle]) for (const p of [row.previous, row.backup, row.work]) assert.equal(await exists(p), false);
-  for (const p of [f.latest.previous, f.latest.backup, f.latest.work, manual, migration]) assert.equal(await exists(p), true);
+  const payload = path.join(f.latest.work, 'payload/YYTV.app');
+  await f.write(path.join(payload, 'fixture'), {});
+  const report = await f.prune();
+  assert.equal(report.currentCleaned, true);
+  assert.equal(report.removed.length, 9);
+  for (const row of [f.old, f.middle, f.latest]) for (const p of [row.previous, row.backup]) assert.equal(await exists(p), false);
+  for (const p of [f.old.work, f.middle.work, payload]) assert.equal(await exists(p), false);
+  for (const p of [f.appPath, path.join(f.latest.work, 'healthy.json'), manual, migration]) assert.equal(await exists(p), true);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.userData, 'IndexedDB/current'))), { position: 555 });
   assert.equal(await exists(path.join(f.userData, 'Sources/legacy-presets.json')), true);
   assert.equal((await f.prune()).removed.length, 0);
 });
 test('no cleanup after failed, rolled-back, wrong-version or unconfirmed updates', async t => {
   const f = await fixture(t);
-  for (const patch of [{ status: 'rolled-back' }, { status: 'error' }, { version: '2.0.13' }]) assert.equal((await f.prune({ result: { ...f.result, ...patch } })).removed.length, 0);
+  for (const patch of [{ status: 'rolled-back' }, { status: 'error' }, { version: '2.0.13' }, { pid: 321 }]) assert.equal((await f.prune({ result: { ...f.result, ...patch } })).removed.length, 0);
   await fs.rm(path.join(f.latest.work, 'healthy.json'));
   await assert.rejects(f.prune()); assert.equal(await exists(f.old.previous), true); assert.equal(await exists(f.old.backup), true);
 });
-test('retains the immediate previous App for a compatible update and prunes older ZIP snapshots', async t => {
+test('removes the previous App even if the successful update needed no snapshot, plus old ZIPs', async t => {
   const f = await fixture(t);
   await fs.rm(f.latest.backup, { recursive: true });
   await fs.rm(f.middle.backup, { recursive: true });
@@ -61,17 +66,30 @@ test('retains the immediate previous App for a compatible update and prunes olde
   delete f.result.backup;
   await f.write(path.join(f.userData, 'Updates/result.json'), f.result);
   const report = await f.prune();
-  assert.equal(report.kept.backup, null);
-  assert.equal(await exists(f.latest.previous), true);
+  assert.equal(report.currentCleaned, true);
+  assert.equal(await exists(f.latest.previous), false);
   assert.equal(await exists(middleZip), false);
   assert.equal(await exists(f.middle.previous), false);
   assert.equal(await exists(f.old.backup), false);
 });
-test('preserves all recovery material when the retained pair or its snapshot is incomplete', async t => {
-  const f = await fixture(t); await fs.rm(path.join(f.latest.backup, 'IndexedDB'), { recursive: true });
-  await assert.rejects(f.prune()); assert.equal(await exists(f.old.previous), true);
-  await fs.mkdir(path.join(f.latest.backup, 'IndexedDB')); await fs.writeFile(path.join(f.latest.previous, 'version'), 'another-version');
-  await assert.rejects(f.prune()); assert.equal(await exists(f.old.backup), true);
+test('cleans a successful rollback ZIP and the fallback swap path only if the receipt matches', async t => {
+  const f = await fixture(t);
+  await fs.rm(f.latest.backup, { recursive: true });
+  const zip = f.latest.backup + '.zip', swapped = path.join(f.root, `.YYTV-update-${f.latest.job.nonce}.app`);
+  const sha256 = 'a'.repeat(64);
+  await fs.writeFile(zip, 'verified snapshot fixture');
+  await fs.rename(f.latest.previous, swapped);
+  await f.write(path.join(f.latest.work, 'snapshot.json'), { kind: 'zip', fromVersion: f.latest.job.fromVersion, version: f.latest.job.version, sha256 });
+  Object.assign(f.result, { backup: zip, backupSHA256: 'b'.repeat(64), previousApp: swapped });
+  await f.write(path.join(f.userData, 'Updates/result.json'), f.result);
+  assert.equal((await f.prune()).currentCleaned, false);
+  assert.equal(await exists(swapped), true);
+  assert.equal(await exists(zip), true);
+  f.result.backupSHA256 = sha256;
+  await f.write(path.join(f.userData, 'Updates/result.json'), f.result);
+  assert.equal((await f.prune()).currentCleaned, true);
+  assert.equal(await exists(swapped), false);
+  assert.equal(await exists(zip), false);
 });
 test('skips another profile, another installation and unfinished or newer jobs', async t => {
   const f = await fixture(t);
@@ -86,7 +104,7 @@ test('refuses symlink roots and candidate paths instead of following them to use
   const f = await fixture(t), outside = path.join(f.root, 'unrelated'); await fs.mkdir(outside); await fs.writeFile(path.join(outside, 'keep'), 'keep');
   await fs.rm(f.old.backup, { recursive: true }); await fs.symlink(outside, f.old.backup);
   await fs.rm(f.middle.previous, { recursive: true }); await fs.symlink(outside, f.middle.previous);
-  const report = await f.prune(); assert.equal(report.removed.length, 0); assert.equal(await fs.readFile(path.join(outside, 'keep'), 'utf8'), 'keep');
+  const report = await f.prune(); assert.equal(report.skipped.length, 2); assert.equal(await fs.readFile(path.join(outside, 'keep'), 'utf8'), 'keep');
   assert.equal(await exists(f.old.previous), true); assert.equal(await exists(f.middle.backup), true);
 });
 test('permission failures retain the matching backup/job and a later successful launch retries safely', async t => {
@@ -94,7 +112,7 @@ test('permission failures retain the matching backup/job and a later successful 
   await f.prune({ remove: async target => { if (target === f.old.previous) throw Error('permission denied'); await fs.rm(target, { recursive: true }); } });
   for (const p of [f.old.previous, f.old.backup, f.old.work]) assert.equal(await exists(p), true);
   assert.equal(await exists(f.middle.backup), false);
-  assert.equal((await f.prune()).removed.length, 3); assert.equal(await exists(f.latest.backup), true);
+  assert.equal((await f.prune()).removed.length, 3); assert.equal(await exists(f.latest.backup), false);
 });
 test('stops if a different update begins while an old cleanup is in progress', async t => {
   const f = await fixture(t); let first = true;
@@ -117,12 +135,41 @@ test('retries an App whose deletion stopped halfway, but never trusts a replacem
 });
 test('updater waits for renderer/source readiness, coalesces cleanup and serializes a new installation behind it', async t => {
   const f = await fixture(t);
-  const updater = new Updater({ ...f.options, helperPath: '', validate: f.options.validateBundle });
+  let profileCleanups = 0;
+  const options = { ...f.options, helperPath: '', validate: f.options.validateBundle, cleanupProfile: async () => {
+    assert.equal(await exists(f.latest.previous), false);
+    profileCleanups++;
+  } };
+  const updater = new Updater(options);
   await updater.initialize(); assert.equal(await exists(f.old.previous), true);
   updater.cleanupReady = false; await updater.readResult(); assert.equal(await exists(f.old.backup), true);
   updater.cleanupReady = true; await Promise.all([updater.readResult(), updater.readResult()]);
-  assert.equal(await exists(f.old.previous), false); const record = JSON.parse(await fs.readFile(path.join(f.userData, 'Updates/retention.json'))); assert.equal(record.removed.length, 6);
+  assert.equal(await exists(f.old.previous), false);
+  assert.equal(profileCleanups, 1);
+  const record = JSON.parse(await fs.readFile(path.join(f.userData, 'Updates/retention.json')));
+  assert.equal(record.completed, true);
+  const nextLaunch = new Updater(options);
+  await nextLaunch.initialize();
+  nextLaunch.cleanupReady = true;
+  await nextLaunch.readResult();
+  assert.equal(profileCleanups, 1);
   let release, started = false; updater.retentionTask = new Promise(resolve => { release = resolve; });
   updater.available = {}; updater.performInstall = async () => { started = true; return {}; };
   const installing = updater.install(); await new Promise(resolve => setImmediate(resolve)); assert.equal(started, false); release(); await installing; assert.equal(started, true);
+});
+
+test('a partial deletion of the current snapshot retries on the next launch', async t => {
+  const f = await fixture(t);
+  const first = await f.prune({ remove: async file => {
+    if (file === f.latest.backup) {
+      await fs.unlink(path.join(file, 'backup.json'));
+      throw Error('interrupted cleanup');
+    }
+    await fs.rm(file, { recursive: true });
+  } });
+  assert.equal(first.currentCleaned, false);
+  assert.equal(await exists(f.latest.previous), false);
+  assert.equal(await exists(f.latest.backup), true);
+  assert.equal((await f.prune()).currentCleaned, true);
+  assert.equal(await exists(f.latest.backup), false);
 });

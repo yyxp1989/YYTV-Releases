@@ -4,6 +4,7 @@ import { validBookCatalog } from './catalog-validation';
 import { validComicPosition } from './comics';
 
 export const BOOK_SOURCE_MAX_BYTES = 10 * 1024 * 1024;
+export const MAX_BOOK_SOURCE_ROWS = 5000;
 export const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export function bookHash(text: string): string {
   let a = 2166136261, b = 5381;
@@ -36,11 +37,26 @@ export function parseBookSources(text: string): { sources: BookSource[]; skipped
   let raw: unknown;
   try { raw = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { throw new Error('文件不是有效的 JSON'); }
   const rows = Array.isArray(raw) ? raw : object(raw) && Array.isArray(raw.bookSources) ? raw.bookSources : [raw];
-  if (rows.length > 5000) throw new Error('单次最多导入 5000 个书源');
+  if (rows.length > MAX_BOOK_SOURCE_ROWS) throw new Error('单次最多导入 5000 个书源');
   const unique = new Map<string, BookSource>(); let skipped = 0, duplicates = 0;
   for (const row of rows) { const source = normalizeBookSource(row); if (!source) { skipped++; continue; } if (unique.has(source.id)) duplicates++; unique.set(source.id, source); }
   if (!unique.size) throw new Error('未找到 Legado 3 文本或漫画书源，请导入包含 bookSourceName 和规则组的 JSON');
   return { sources: [...unique.values()], skipped, duplicates };
+}
+export function externalBookSource(source: BookSource) {
+  const raw: Record<string, unknown> = { ...source };
+  delete raw.id;
+  return raw;
+}
+export function bookSourcesFile(sources: BookSource[]): Blob {
+  if (!sources.length || sources.length > MAX_BOOK_SOURCE_ROWS) throw new Error('一次可导出 1～5000 个书源或漫画源');
+  const file = new Blob([JSON.stringify(sources.map(externalBookSource), null, 2)], { type: 'application/json' });
+  if (file.size > BOOK_SOURCE_MAX_BYTES) throw new Error('源 JSON 超过 10 MB，请分批导出');
+  return file;
+}
+export async function readBookSourceFile(file: File) {
+  if (file.size > BOOK_SOURCE_MAX_BYTES) throw new Error('书源 JSON 不能超过 10 MB');
+  return parseBookSources(await file.text());
 }
 export function mergeBookSources(before: BookSource[], incoming: BookSource[]): BookSource[] {
   const merged = new Map(before.map(s => [s.id, s]));

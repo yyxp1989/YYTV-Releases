@@ -13,6 +13,19 @@ import { sourceIdentity } from './source-policy';
 
 export const MAX_VOD_SOURCES = 100;
 export const MAX_LIVE_SOURCES = 50;
+export const MAX_PORTABLE_LIVE_SOURCES = 1000;
+const LIVE_SOURCE_FORMAT = 'yytv-live-sources';
+
+export function isPortableLiveSourceList(value: { format?: unknown } | undefined): boolean {
+  return value?.format === LIVE_SOURCE_FORMAT;
+}
+export function liveSourceIdentity(url: string): string {
+  try {
+    const address = new URL(url);
+    address.hash = '';
+    return address.href;
+  } catch { return url; }
+}
 
 /**
  * 订阅地址统一形态：trim 并去掉尾部斜杠。
@@ -77,8 +90,12 @@ export function hostnameOf(url: string): string {
  */
 export function parseSourceListPayload(json: unknown): SourceListPayload {
   const asArray = Array.isArray(json) ? json : null;
-  const asObject = asArray ? null : (json as { name?: unknown; sources?: unknown; liveSources?: unknown } | null);
+  const asObject = asArray ? null : (json as { name?: unknown; sources?: unknown; liveSources?: unknown; format?: unknown; version?: unknown } | null);
 
+  const portableLive = asObject?.format === LIVE_SOURCE_FORMAT;
+  if (portableLive && (asObject?.version !== 1 || !Array.isArray(asObject.liveSources) || asObject.sources !== undefined)) {
+    throw new Error('不支持此 YYTV 直播源格式');
+  }
   const rawVod: RawItem[] = asArray
     ? asArray
     : Array.isArray(asObject?.sources)
@@ -118,21 +135,34 @@ export function parseSourceListPayload(json: unknown): SourceListPayload {
   const liveSources: SourceListPayload['liveSources'] = [];
   for (const s of rawLive) {
     const url = normalizeUrl(s?.url, false);
-    if (!url || seenLive.has(url)) continue;
-    seenLive.add(url);
-    if (liveSources.length >= MAX_LIVE_SOURCES) { truncated++; continue; }
+    if (!url) continue;
+    const identity = liveSourceIdentity(url);
+    if (seenLive.has(identity)) { duplicates++; continue; }
+    seenLive.add(identity);
+    if (portableLive && liveSources.length >= MAX_PORTABLE_LIVE_SOURCES) throw new Error('YYTV 直播源文件最多支持 1000 个源');
+    if (!portableLive && liveSources.length >= MAX_LIVE_SOURCES) { truncated++; continue; }
     const epg = normalizeUrl(s?.epg, false);
     liveSources.push({
       name: optionalString(s?.name) || hostnameOf(url),
       url,
       epg,
+      ...(typeof s?.enabled === 'boolean' && { enabled: s.enabled }),
     });
   }
 
   const name = asObject ? optionalString(asObject.name) : undefined;
 
   return {
-    name, sources, liveSources, ...(duplicates ? { duplicates } : {}),
+    name, sources, liveSources, ...(portableLive && { liveSourceFile: true }), ...(duplicates ? { duplicates } : {}),
     ...(truncated ? { stats: { format: 'libretv', skipped: 0, skippedByReason: {}, truncated } } : {}),
+  };
+}
+
+export function writeLiveSourceList(rows: SourceListPayload['liveSources']) {
+  return {
+    format: LIVE_SOURCE_FORMAT,
+    version: 1,
+    name: 'YYTV 直播源',
+    liveSources: rows,
   };
 }

@@ -55,6 +55,7 @@ beforeEach(() => {
     selectedKeys: [],
     envSources: [],
     envKeysSeen: [],
+    sourcePresetsSuppressed: false,
     subscriptions: [],
     envSubsSeen: [],
     liveEnvSources: [],
@@ -85,6 +86,18 @@ describe('applyEnvPresets', () => {
     expect(s.liveSelectedUrls).toContain('https://example.com/list.m3u');
     // 没有预置订阅时不应触发订阅拉取
     expect(fetchSourceList).not.toHaveBeenCalled();
+  });
+
+  it('a preset request already in flight cannot repopulate cleared sources', async () => {
+    let provide!: (value: SourceListPayload) => void;
+    fetchSourceList.mockReturnValueOnce(new Promise(resolve => { provide = resolve; }));
+    const pending = applyEnvPresets(status({ defaultSubscriptions: [{ url: SUB_URL }] }));
+    await vi.waitFor(() => expect(fetchSourceList).toHaveBeenCalledOnce());
+    useAppStore.setState({ sourcePresetsSuppressed: true });
+    provide(payload);
+    await pending;
+    expect(useAppStore.getState().customAPIs).toEqual([]);
+    expect(useAppStore.getState().subscriptions).toEqual([]);
   });
 
   it('预置订阅：拉取并导入源，写入订阅条目与 seen 标记', async () => {

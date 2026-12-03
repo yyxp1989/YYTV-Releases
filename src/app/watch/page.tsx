@@ -25,7 +25,10 @@ import { Spinner } from '@/components/states';
 import { useAutoSource } from '@/components/use-auto-source';
 import { qualityLabel } from '@/lib/quality';
 import { buildCatalogUrl, buildWatchUrl } from '@/lib/utils';
-import { isAdultSection } from '@/lib/adult-catalog';
+import { adultSectionOf, isAdultSection } from '@/lib/adult-catalog';
+import { adultItemId, adultLibrary } from '@/lib/adult-library';
+import { AdultFavoriteButton } from '@/components/adult-favorite-button';
+import type { SearchResultItem } from '@/lib/types';
 import { belongsToHSection, sourceSupportsHSection } from '@/lib/adult-source-policy';
 import { adultReturnPath } from '@/lib/adult-navigation';
 import { SwitchSourceModal } from '@/components/switch-source';
@@ -55,7 +58,7 @@ import { useDesktopMedia } from '@/components/use-desktop-media';
 import { playbackFormat } from '@/lib/playback-format';
 import { isAnimeEpisodeReference, isAnimeOnlySource } from '@/lib/source-policy';
 import { RECOMMEND_CATEGORIES } from '@/lib/recommend-catalog';
-import { matchEpisode } from '@/lib/auto-playback';
+import { loadPlaybackContext, matchEpisode } from '@/lib/auto-playback';
 import { isHgEpisodeReference } from '@/lib/hg-episode-reference';
 
 /**
@@ -218,6 +221,31 @@ function WatchContent() {
   const playbackUrl = (url: string) => hgReference ? url : (automatic || needsResolution) && url && !url.startsWith('/api/proxy') ? `/api/proxy?url=${encodeURIComponent(url)}` : url;
 
   const currentEpisodeLabel = detailQuery.data?.episodeLabels?.[currentIndex] || searchParams.get('episode') || '';
+  const hOriginContext = adult ? searchParams.get('hOrigin') : null;
+  const hOriginal = useMemo(() => {
+    const item = hOriginContext ? loadPlaybackContext(hOriginContext)[0] : undefined;
+    return item?.isAdult && adultSectionOf(item) === hSection ? item : undefined;
+  }, [hOriginContext, hSection]);
+  const hItem = useMemo<SearchResultItem | undefined>(() => {
+    if (!allowed || !adult || !hSection || !source || !info || !vodId) return;
+    return {
+      name: info.title || videoTitle, vodId, sourceKey, sourceName: source.name, sourceUrl: source.url,
+      isAdult: true, pic: info.cover, year: info.year, typeName: info.typeName, typeId: info.typeId,
+      remarks: info.remarks, hgMetadata: info.hgMetadata, cmsMetadata: info.cmsMetadata,
+      hSection: hSection === 'short' ? undefined : hSection,
+    };
+  }, [allowed, adult, hSection, source, info, vodId, videoTitle, sourceKey]);
+  const hOrigin = hOriginal ?? hItem;
+  const hId = hSection && hOrigin ? adultItemId(hSection, hOrigin) : undefined;
+  const saveHProgress = useCallback(async (position: number, duration: number, ended = false) => {
+    if (!currentUrl || !hId || !hItem || !hOrigin || !hSection || !Number.isFinite(duration) || duration <= 0
+        || !Number.isFinite(position) || !ended && position < 0.5) return;
+    const completed = ended || position >= duration - 0.35;
+    await adultLibrary.history.put({ id: hId, section: hSection, item: hItem, origin: hOrigin, index: currentIndex,
+      episodeCount: episodes.length, episodeLabel: currentEpisodeLabel, position: completed ? duration : position,
+      duration, completed, watchedAt: Date.now() });
+  }, [currentUrl, hId, hItem, hOrigin, hSection, currentIndex, episodes.length, currentEpisodeLabel]);
+
   const refreshPlayback = async (signal: AbortSignal) => {
     if (hgReference) {
       const refreshed = await api.hgPlayback(currentReference, signal, true);
@@ -251,7 +279,11 @@ function WatchContent() {
   useEffect(() => setPendingStart(null), [sourceKey, vodId, currentIndex]);
 
   const goEpisode = useCallback(
-    (index: number) => {
+    (index: number, fromEnd = false) => {
+      if (adult && !fromEnd) {
+        const player = playerApiRef.current;
+        if (player) void saveHProgress(player.getCurrentTime(), player.getDuration()).catch(() => {});
+      }
       const sp = new URLSearchParams(searchParams.toString());
       sp.set('index', String(index));
       sp.set('url', episodes[index] || directUrl);
@@ -261,7 +293,7 @@ function WatchContent() {
       sp.set('count', String(episodes.length));
       router.replace(`/watch?${sp.toString()}`, { scroll: false });
     },
-    [router, searchParams, episodes, directUrl, detailQuery.data?.episodeLabels]
+    [router, searchParams, episodes, directUrl, detailQuery.data?.episodeLabels, adult, saveHProgress]
   );
 
   // 进度恢复优先级：URL position 参数 > IndexedDB 记录
@@ -274,14 +306,19 @@ function WatchContent() {
       router.replace(`/watch?${sp.toString()}`, { scroll: false });
       return urlPos;
     }
-    if (!vodId || adult) return 0;
+    if (adult) {
+      const entry = hId ? await adultLibrary.history.get(hId).catch(() => undefined) : undefined;
+      return entry && !entry.completed && hItem && hSection && entry.index === currentIndex
+        && adultItemId(hSection, entry.item) === adultItemId(hSection, hItem) ? entry.position : 0;
+    }
+    if (!vodId) return 0;
     // Fetch the shared resume point before a newly opened device chooses its start position.
     await syncUserData().catch(() => {});
     const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
     return entry?.position ?? 0;
   // snapshot 通过播放器 ref 读取，不影响恢复回调身份。
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, sourceKey, vodId, currentIndex, router, adult]);
+  }, [searchParams, sourceKey, vodId, currentIndex, router, adult, hId, hItem, hSection]);
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
@@ -313,13 +350,14 @@ function WatchContent() {
   // 播放中与暂停时的进度落盘逻辑一致，共用同一回调
   const handleProgress = useCallback(
     (position: number, duration: number) => {
-      if (adult || needsResolution && !currentUrl) return;
+      if (adult) { void saveHProgress(position, duration).catch(() => {}); return; }
+      if (needsResolution && !currentUrl) return;
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
         updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration, { episodeIndex: currentIndex, episodeLabel: currentEpisodeLabel, totalEpisodes: episodes.length }).catch(() => {});
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl, currentEpisodeLabel, episodes.length, needsResolution, adult]
+    [sourceKey, vodId, currentIndex, currentUrl, currentEpisodeLabel, episodes.length, needsResolution, adult, saveHProgress]
   );
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
@@ -329,22 +367,26 @@ function WatchContent() {
     if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
     playerApiRef.current?.pause();
     const playing = snapshot();
-    if (adult || playing.position < 1 || !playing.duration) return;
+    if (adult) return saveHProgress(playing.position, playing.duration);
+    if (playing.position < 1 || !playing.duration) return;
     if (vodId) await saveProgress(sourceKey, vodId, currentIndex, playing.position, playing.duration);
     await upsertHistory({ sourceKey, sourceUrl: source?.url, vodId: vodId || currentUrl, title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, kind: videoKind, typeName: detailQuery.data?.videoInfo.typeName, episodeLabel: currentEpisodeLabel, pic: detailQuery.data?.videoInfo.cover, episodeIndex: currentIndex, totalEpisodes: episodes.length, playbackPosition: playing.position, duration: playing.duration, timestamp: Date.now() });
   // snapshot reads the current player ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [allowed, adult, sourceKey, currentUrl, source?.url, vodId, videoTitle, searchParams, detailQuery.data, videoKind, currentEpisodeLabel, currentIndex, episodes.length]);
+  }), [allowed, adult, sourceKey, currentUrl, source?.url, vodId, videoTitle, searchParams, detailQuery.data, videoKind, currentEpisodeLabel, currentIndex, episodes.length, saveHProgress]);
   useEffect(() => () => {
     if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
   }, []);
 
   const handleEnded = useCallback(() => {
+    if (adult) { const playing = snapshot(); void saveHProgress(playing.position, playing.duration, true).catch(() => {}); }
     if (vodId && !adult) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
-      autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
+      autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1, true), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, adult]);
+  // snapshot reads the current player ref.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId, adult, saveHProgress]);
 
   // 快捷键（Shift+I/O/S/E）记录片段：校验后写入
   const handleRecordSegment = useCallback(
@@ -411,7 +453,10 @@ function WatchContent() {
       const sp = new URLSearchParams(buildWatchUrl({ sourceKey: candidate.source.key, vodId: candidate.result.vodId, index, title: videoTitle, sourceUrl: candidate.source.url, detail: candidate.source.detail, kind: adult ? 'adult' : videoKind }).split('?')[1]);
       sp.set('auto', '0');
       if (hSection) sp.set('hSection', hSection);
-      if (adult) sp.set('returnTo', returnPath);
+      if (adult) {
+        sp.set('returnTo', returnPath);
+        if (hOriginContext) sp.set('hOrigin', hOriginContext);
+      }
       if (candidate.detail?.episodes[index]) sp.set('url', candidate.detail.episodes[index]);
       if (searchParams.get('context')) sp.set('context', searchParams.get('context')!);
       if (searchParams.get('year')) sp.set('year', searchParams.get('year')!);
@@ -543,6 +588,10 @@ function WatchContent() {
                   }}
                 />
             ) : <div className="watch-player-empty">{(detailQuery.isLoading || (needsResolution && playbackQuery.isPending) || (hgReference && hgPlaybackQuery.isPending)) ? <Spinner size="lg" /> : <p>{detailQuery.isError || playbackQuery.isError || hgPlaybackQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址'}</p>}<button type="button" className="btn-ghost" onClick={openSources}>选择播放源</button></div>}
+            {overlayTarget && hOrigin && hSection && !expanded && !playerPanel && !switchOpen && !skipPanelOpen && createPortal(
+              <div className="adult-player-tools" role="group" aria-label="H 播放工具">
+                <AdultFavoriteButton item={hOrigin} section={hSection} candidates={hItem ? [hItem] : undefined} variant="rail" />
+              </div>, overlayTarget)}
           </div>
           {autoSource.message && <p role="status" className="watch-source-status">{autoSource.message}</p>}
         </section>

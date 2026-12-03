@@ -1,16 +1,92 @@
 'use strict';
-const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),net=require('node:net'),crypto=require('node:crypto'),{spawn}=require('node:child_process'),assert=require('node:assert/strict');
-const root=process.cwd(),output=path.join(root,'test-results/book-verification-backend'),server=path.join(root,'.desktop/server');let child,profile,origin,cookie;
-const report={checks:[],passed:false},pass=label=>{report.checks.push(label);console.log('PASS '+label);};
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const net = require('node:net');
+const crypto = require('node:crypto');
+const { execFileSync, spawn } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+const assert = require('node:assert/strict');
+
+const root = path.resolve(__dirname, '../..');
+const executable = path.resolve(process.env.YYTV_TEST_APP || path.join(root, 'dist/mac-arm64/YYTV.app/Contents/MacOS/YYTV'));
+const resources = path.resolve(path.dirname(executable), '../Resources');
+const output = path.resolve(process.env.YYTV_TEST_OUTPUT || path.join(root, 'test-results/book-verification-backend'));
+let child, closed, profile, server, origin, cookie;
+const report = { checks: [], passed: false };
+const pass = label => { report.checks.push(label); console.log('PASS ' + label); };
+
+async function extractServer() {
+  const buildId = (await fs.readFile(path.join(resources, 'server-build-id'), 'utf8')).trim();
+  assert.ok(buildId, 'The selected App is missing its server build ID');
+  server = path.join(profile, 'server');
+  await fs.mkdir(server);
+  execFileSync('/usr/bin/tar', ['-xzf', path.join(resources, 'server.tar.gz'), '-C', server]);
+  const extractedId = (await fs.readFile(path.join(server, '.next/BUILD_ID'), 'utf8')).trim();
+  assert.equal(extractedId, buildId, 'Service archive does not match the selected App');
+  report.app = executable;
+  report.serverBuildId = buildId;
+  console.log('Server build ID:', buildId);
+}
+
 const source=group=>({bookSourceName:'验证码验收 '+group,bookSourceUrl:'https://example.com/'+group+'/',searchUrl:`/${group}/search?q={{key}}`,ruleSearch:{bookList:'.book',name:'a@text',author:'.author@text',bookUrl:'a@href'},ruleBookInfo:{intro:'.intro@text',tocUrl:'#toc@href'},ruleToc:{chapterList:'.toc a',chapterName:'text',chapterUrl:'href'},ruleContent:{content:'#content@text'},imageVerification:{kind:'form',imageUrl:`/${group}/captcha`,field:'yzm',length:4,characters:'0123456789'}});
-async function start(){const port=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});origin='http://127.0.0.1:'+port;const password=crypto.randomBytes(24).toString('hex');const env={...process.env,NODE_ENV:'production',HOSTNAME:'127.0.0.1',PORT:String(port),PASSWORD:password,COOKIE_SECURE:'false',LIBRETV_METADATA_DIR:path.join(profile,'Metadata'),LIBRETV_BOOK_OCR_DIR:path.join(server,'book-ocr'),YYTV_VERIFICATION_FIXTURE_IMAGE:path.join(profile,'code.bmp'),YYTV_VERIFICATION_FIXTURE_BLANK:path.join(profile,'blank.bmp'),YYTV_VERIFICATION_FIXTURE_STATS:path.join(profile,'stats.json')};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
- child=spawn(process.execPath,['--require',path.join(root,'desktop/tests/book-verification-fixture.cjs'),path.join(server,'server.js')],{cwd:server,env,stdio:['ignore','pipe','pipe']});let logs='';child.stdout.on('data',d=>{logs+=d});child.stderr.on('data',d=>{logs+=d});
- for(let i=0;i<160;i++){try{if((await fetch(origin+'/api/status')).ok)break;}catch{}if(child.exitCode!==null)throw Error('Fixture server exited: '+logs.slice(-4000));await new Promise(r=>setTimeout(r,100));}
- const auth=await fetch(origin+'/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});assert.ok(auth.ok);cookie=auth.headers.getSetCookie().find(v=>v.startsWith('ltv_session=')).split(';')[0];}
-async function stop(){if(!child)return;const exited=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGTERM');await exited;child=null;}
+async function start() {
+  const port = await new Promise((resolve, reject) => {
+    const socket = net.createServer();
+    socket.on('error', reject);
+    socket.listen(0, '127.0.0.1', () => {
+      const { port } = socket.address();
+      socket.close(error => error ? reject(error) : resolve(port));
+    });
+  });
+  origin = 'http://127.0.0.1:' + port;
+  const password = crypto.randomBytes(24).toString('hex');
+  const env = {
+    ...process.env,
+    NODE_ENV: 'production',
+    HOSTNAME: '127.0.0.1',
+    PORT: String(port),
+    PASSWORD: password,
+    COOKIE_SECURE: 'false',
+    LIBRETV_METADATA_DIR: path.join(profile, 'Metadata'),
+    LIBRETV_BOOK_OCR_DIR: path.join(server, 'book-ocr'),
+    YYTV_VERIFICATION_FIXTURE_IMAGE: path.join(profile, 'code.bmp'),
+    YYTV_VERIFICATION_FIXTURE_BLANK: path.join(profile, 'blank.bmp'),
+    YYTV_VERIFICATION_FIXTURE_STATS: path.join(profile, 'stats.json'),
+  };
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
+  child = spawn(process.execPath, ['--require', path.join(__dirname, 'book-verification-fixture.cjs'), path.join(server, 'server.js')], {
+    cwd: server, env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  closed = new Promise(resolve => child.once('close', resolve));
+  let logs = '', spawnError, ready = false;
+  child.once('error', error => { spawnError = error; });
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { logs = (logs + chunk).slice(-4000); });
+  for (let i = 0; i < 160; i++) {
+    if (spawnError) throw spawnError;
+    if (child.exitCode !== null) break;
+    const status = await fetch(origin + '/api/status', { signal: AbortSignal.timeout(500) }).catch(() => null);
+    if (status?.ok) { ready = true; break; }
+    await delay(100);
+  }
+  assert.ok(ready, 'Fixture server is not ready: ' + logs);
+  const auth = await fetch(origin + '/api/auth', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }),
+  });
+  assert.ok(auth.ok);
+  cookie = auth.headers.getSetCookie().find(value => value.startsWith('ltv_session=')).split(';')[0];
+}
+
+async function stop() {
+  if (!child) return;
+  child.kill('SIGTERM');
+  await closed;
+  child = null;
+}
 async function call(route,body){const response=await fetch(origin+route,{method:'POST',headers:{'Content-Type':'application/json',Cookie:cookie,Origin:origin},body:JSON.stringify(body)});return {status:response.status,data:await response.json()};}
 async function book(s,action,data={}){return call('/api/books',{source:s,action,keyword:'山海来信',...data});}
 (async()=>{await fs.mkdir(output,{recursive:true});profile=await fs.mkdtemp(path.join(os.tmpdir(),'yytv-verification-packaged-'));
+ await extractServer();
  const sharp=require('sharp');async function bmp(png,name){const {data,info}=await sharp(png).removeAlpha().raw().toBuffer({resolveWithObject:true}),stride=Math.ceil(info.width*3/4)*4,b=Buffer.alloc(54+stride*info.height);b.write('BM');b.writeUInt32LE(b.length,2);b.writeUInt32LE(54,10);b.writeUInt32LE(40,14);b.writeInt32LE(info.width,18);b.writeInt32LE(info.height,22);b.writeUInt16LE(1,26);b.writeUInt16LE(24,28);for(let y=0;y<info.height;y++)for(let x=0;x<info.width;x++){const a=(y*info.width+x)*3,o=54+(info.height-1-y)*stride+x*3;b[o]=data[a+2];b[o+1]=data[a+1];b[o+2]=data[a];}await fs.writeFile(path.join(profile,name),b);}
  const png=await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="130" height="42"><rect width="130" height="42" fill="white"/><text x="10" y="32" font-family="Arial" font-weight="bold" font-size="29">4827</text></svg>')).png().toBuffer();await bmp(png,'code.bmp');await bmp(await sharp({create:{width:100,height:25,channels:3,background:'#fff'}}).png().toBuffer(),'blank.bmp');
  await start();const auto=source('auto'),manual=source('manual');let r=await book(auto,'search');assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.result[0].name,'山海来信');pass('Packaged server loads native OCR/models, decodes BMP and automatically submits accepted CAPTCHA');

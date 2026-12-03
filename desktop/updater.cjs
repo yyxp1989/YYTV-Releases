@@ -126,8 +126,8 @@ async function atomicJSON(file, value) {
 const UPDATE_STARTUP_DELAY_MS = 1_500;
 const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
 class Updater {
-  constructor({ version, appPath, userData, cacheRoot, helperPath, packaged = true, notify = () => {}, prepare, quit, log = () => {}, fetchImpl = fetch, validate = validateBundle, trustConfig = trust }) {
-    Object.assign(this, { version, appPath, userData, cacheRoot, helperPath, packaged, notify, prepare, quit, log, fetchImpl, validate, trustConfig });
+  constructor({ version, appPath, userData, cacheRoot, helperPath, packaged = true, notify = () => {}, prepare, quit, log = () => {}, fetchImpl = fetch, validate = validateBundle, trustConfig = trust, cleanupProfile }) {
+    Object.assign(this, { version, appPath, userData, cacheRoot, helperPath, packaged, notify, prepare, quit, log, fetchImpl, validate, trustConfig, cleanupProfile });
     this.root = path.join(userData, 'Updates'); this.state = { currentVersion: version, phase: 'idle', prompt: false, downloaded: 0, total: 0 };
   }
   snapshot() { return { ...this.state }; }
@@ -157,13 +157,14 @@ class Updater {
   async readResult() {
     try {
       const result = JSON.parse(await fs.readFile(path.join(this.root, 'result.json'), 'utf8'));
-      const applies = Date.now() - result.at < 7 * 86400000 && await fs.realpath(result.appPath) === await fs.realpath(this.appPath);
-      const updated = applies && result.status === 'updated' && result.version === this.version;
+      const matchesInstall = Number.isFinite(result.at) && await fs.realpath(result.appPath) === await fs.realpath(this.appPath);
+      const applies = matchesInstall && Date.now() - result.at < 7 * 86400000;
+      const updated = matchesInstall && result.status === 'updated' && result.version === this.version;
       const resultKey = JSON.stringify([result.at, result.status, result.version, result.fromVersion, result.message, result.errorCode]);
       if (applies && this.resultKey !== resultKey) {
         this.resultKey = resultKey;
         this.resultAt = result.at;
-        if (updated) this.publish({ phase: 'updated', message: `已更新至 YYTV ${this.version}，资料已保留`, backup: result.backup, prompt: this.preferences.seenResultAt !== result.at });
+        if (updated) this.publish({ phase: 'updated', message: `已更新至 YYTV ${this.version}，资料已保留`, backup: undefined, prompt: this.preferences.seenResultAt !== result.at });
         else if (result.status !== 'updated' && result.fromVersion === this.version) {
           const message = result.status === 'rolled-back' ? '新版未能完成安装，已恢复旧版。请重新检查更新后再试。'
             : String(result.message).includes('；恢复未完成：') ? '更新未完成，旧版也未能恢复。请重新安装 YYTV。'
@@ -178,19 +179,30 @@ class Updater {
           await fs.unlink(path.join(cache, `update-${this.version}-${result.archiveSHA256}.zip`)).catch(() => {});
         }
       }
-      if (this.cleanupReady && !this.installing && result.status === 'updated' && result.version === this.version && this.retentionAttemptAt !== result.at) {
-        if (!this.retentionTask) this.retentionTask = (async () => {
+      if (updated && this.cleanupReady && !this.installing) {
+        if (!this.retentionTask && this.retentionAttemptAt !== result.at) {
           this.retentionAttemptAt = result.at;
-          try {
-            const report = await pruneUpdateHistory({ appPath: this.appPath, userData: this.userData, version: this.version, result, validateBundle: this.validate });
-            if (report.kept) await atomicJSON(path.join(this.root, 'retention.json'), { version: this.version, resultAt: result.at, at: Date.now(), ...report });
-            if (report.removed.length) this.log(`Update history cleanup: removed ${report.removed.length} old artifacts; latest rollback pair retained.`);
-          } catch { this.log('Update history cleanup deferred; recovery files preserved.'); }
-        })().finally(() => { this.retentionTask = null; });
+          this.retentionTask = this.cleanupSuccessfulUpdate(result).finally(() => { this.retentionTask = null; });
+        }
         await this.retentionTask;
       }
       return updated;
     } catch { /* No prior installation. */ }
+  }
+  async cleanupSuccessfulUpdate(result) {
+    const file = path.join(this.root, 'retention.json');
+    try {
+      let receipt;
+      try { receipt = JSON.parse(await fs.readFile(file, 'utf8')); } catch { /* First attempt. */ }
+      if (receipt?.completed === true && receipt.version === this.version && receipt.resultAt === result.at) return;
+      const report = await pruneUpdateHistory({ appPath: this.appPath, userData: this.userData, version: this.version, result, validateBundle: this.validate });
+      if (!report.currentCleaned) { this.log('Post-update cleanup deferred.'); return; }
+      const profile = await this.cleanupProfile?.();
+      const removed = report.removed.length + (profile?.removed ?? 0);
+      const skipped = report.skipped.length + (profile?.skipped ?? 0);
+      if (!skipped) await atomicJSON(file, { completed: true, version: this.version, resultAt: result.at, at: Date.now() });
+      this.log(`Post-update cleanup: ${removed} removed, ${skipped} skipped.`);
+    } catch { this.log('Post-update cleanup deferred.'); }
   }
   async dismiss() {
     this.preferences = { seenResultAt: this.resultAt };

@@ -308,18 +308,6 @@ export const api = {
     return request<SourceListPayload>(`/api/source-list?${sp.toString()}`, { signal });
   },
 
-  /** 把源列表发布到公开粘贴板换回订阅链接（走服务端代理：绕开 CORS，且目标域名固定不可控） */
-  publishSourceList: (payload: {
-    name?: string;
-    sources: { name: string; url: string }[];
-    liveSources: { name: string; url: string; epg?: string }[];
-  }) =>
-    request<{ url: string; provider: string; sources: number; liveSources: number }>('/api/publish', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-
   /** —— 直播 / IPTV —— */
 
   /** 拉取并解析 M3U 订阅；force=1 跳过服务端缓存 */

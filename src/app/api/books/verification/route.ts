@@ -1,12 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { answerBookChallenge, cancelBookChallenge, challengeForSource, BookVerificationRequired } from '@/lib/books/verification';
+import { answerBookChallenge, cancelBookChallenge, BookVerificationRequired } from '@/lib/books/verification';
 export const runtime = 'nodejs';
-export async function GET(req: Request) {
-  const denied = guardRequest(req); if (denied) return denied;
-  const id = new URL(req.url).searchParams.get('sourceId') || '', challenge = challengeForSource(id);
-  return NextResponse.json(challenge ? { challenge } : { error: '暂无待处理验证码，请先测活此源' }, { status: challenge ? 200 : 404, headers: { 'Cache-Control': 'no-store' } });
-}
 export async function POST(req: Request) {
   const denied = guardRequest(req); if (denied) return denied;
   try {

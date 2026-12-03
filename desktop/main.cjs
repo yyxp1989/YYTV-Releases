@@ -168,7 +168,7 @@ async function prepareRuntime() {
     await fs.rm(runtime, { recursive: true, force: true });
     await fs.rename(temporary, runtime);
   }
-  // Open only this build's runtime. Older builds and recovery files are retained.
+  // Open only this build's runtime. The updater cleans older builds after startup is confirmed.
   return runtime;
 }
 
@@ -616,7 +616,14 @@ else {
     log(`Starting YYTV ${app.getVersion()} (${process.arch}); packaged=${app.isPackaged}`);
     if (profileMigration.status === 'migrated') log('User profile migrated to YYTV; verified backup and legacy compatibility path retained.');
     const cacheRoot = process.env.LIBRETV_DESKTOP_DATA_DIR ? undefined : path.join(app.getPath('home'), 'Library', 'Caches', 'YYTV', 'Updates');
-    updater = new Updater({ version: app.getVersion(), appPath: bundlePath, userData: app.getPath('userData'), cacheRoot, helperPath: app.isPackaged ? path.join(process.resourcesPath, 'YYTV Update Helper') : path.resolve(__dirname, '../.desktop/YYTV Update Helper'), packaged: app.isPackaged, notify: value => { if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send('libretv:update-state', value); }, prepare: prepareForUpdate, quit: () => app.quit(), log });
+    updater = new Updater({
+      version: app.getVersion(), appPath: bundlePath, userData: app.getPath('userData'), cacheRoot,
+      helperPath: app.isPackaged ? path.join(process.resourcesPath, 'YYTV Update Helper') : path.resolve(__dirname, '../.desktop/YYTV Update Helper'),
+      packaged: app.isPackaged,
+      notify: value => { if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send('libretv:update-state', value); },
+      prepare: prepareForUpdate, quit: () => app.quit(), log,
+      cleanupProfile: () => profileCleanup?.removeUpdateResiduals() ?? { skipped: 1 },
+    });
     await updater.initialize();
     if (quitting) return;
     updater.start(startedAt);

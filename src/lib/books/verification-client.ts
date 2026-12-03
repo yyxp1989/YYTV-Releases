@@ -10,8 +10,3 @@ export function askBookVerification(challenge: BookChallengeView, signal?: Abort
     window.dispatchEvent(new CustomEvent<VerificationEvent>('yytv:book-verification', { detail: { challenge, complete: done } }));
   });
 }
-export async function openBookVerification(sourceId: string) {
-  const response = await fetch('/api/books/verification?sourceId=' + encodeURIComponent(sourceId)), data = await response.json();
-  if (!response.ok || !data.challenge) throw new Error(data.error || '请先测活此源');
-  return askBookVerification(data.challenge);
-}

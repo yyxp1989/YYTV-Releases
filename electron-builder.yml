@@ -1,5 +1,6 @@
 appId: org.librespark.libretv.desktop
 productName: YYTV
+publish: null
 directories:
   app: desktop
   output: dist

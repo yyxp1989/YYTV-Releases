@@ -127,3 +127,27 @@ test('retired-module scan skips symlinked locations and a directory containing t
   assert.equal(await fs.readFile(path.join(standalone, 'keep'), 'utf8'), 'fixture');
   assert.ok((await fs.lstat(path.join(cache, embedded))).isSymbolicLink());
 });
+
+test('post-update profile cleanup removes inactive remnants in place', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'yytv-post-update-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile'), app = path.join(root, 'YYTV.app');
+  const idFile = path.join(app, 'Contents/Resources/server-build-id');
+  const write = async (file, value = 'fixture') => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, value);
+  };
+  await write(idFile, 'current');
+  const removed = ['Runtime/old/.ready', 'Runtime/old/node_modules/next/package.json',
+    'HGhubHost/remnant', 'Local Storage/leveldb/LOG 28'];
+  const active = ['Runtime/current/.ready', 'Runtime/current/node_modules/next/package.json',
+    'GPUCache/data', 'Cache/Cache_Data/current', 'VideoCache/keep', 'IndexedDB/keep',
+    'Local Storage/leveldb/000022.log', 'Backups/manual/keep', 'Downloads/keep'];
+  await Promise.all([...removed, ...active].map(name => write(path.join(profile, name))));
+  const cleanup = new ProfileCleanup(profile, app, idFile);
+  assert.deepEqual(await cleanup.removeUpdateResiduals(), { removed: 3, skipped: 0 });
+  for (const name of removed) await assert.rejects(fs.access(path.join(profile, name)), { code: 'ENOENT' });
+  for (const name of active) assert.equal(await fs.readFile(path.join(profile, name), 'utf8'), 'fixture');
+  assert.equal(cleanup.status(), null);
+  assert.deepEqual(await cleanup.removeUpdateResiduals(), { removed: 0, skipped: 0 });
+});

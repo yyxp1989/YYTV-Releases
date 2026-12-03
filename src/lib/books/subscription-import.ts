@@ -27,7 +27,7 @@ function failedHealth(source: BookSource, message: string): BookSourceHealth {
   return { sourceId: source.id, fingerprint: sourceFingerprint(source), checkedAt: Date.now(), status: 'failed', ms: 0, steps: [{ stage: 'prepare', status: 'error', code: 'network', ms: 0, message: message.slice(0, 180) }] };
 }
 /** No source writes until the whole job completes; cancellation leaves existing rules intact. */
-export async function autoImportBookSubscription(incoming: BookSource[], draft: BookSubscriptionDraft, options: { signal: AbortSignal; probe: BookImportProbe; onProgress?: (progress: BookImportProgress) => void }): Promise<BookSubscriptionImportResult> {
+export async function autoImportBookSubscription(incoming: BookSource[], draft: BookSubscriptionDraft, options: { signal: AbortSignal; probe: BookImportProbe; onProgress?: (progress: BookImportProgress) => void; preserveEnabled?: boolean }): Promise<BookSubscriptionImportResult> {
   const { signal, probe, onProgress } = options;
   signal.throwIfAborted();
   const [before, cached, groups] = await Promise.all([libraryDB.sources.toArray(), libraryDB.sourceHealth.toArray(), libraryDB.sourceGroups.toArray()]);
@@ -62,7 +62,7 @@ export async function autoImportBookSubscription(incoming: BookSource[], draft: 
       const previous = original.get(source.id), latest = current.get(source.id), health = checked.get(source.id)!;
       const changed = previous ? !latest || sourceFingerprint(previous) !== sourceFingerprint(latest) : latest && sourceFingerprint(latest) !== sourceFingerprint(source);
       if (changed) { issues.push({ source, health: failedHealth(source, '检测期间本机书源已修改或移除，已保留用户操作'), existing: !!latest, conflict: true }); continue; }
-      if (readableBookSource(health)) good.push(latest ? source : { ...source, enabled: true });
+      if (readableBookSource(health)) good.push(latest || options.preserveEnabled ? source : { ...source, enabled: true });
       else issues.push({ source, health, existing: !!latest });
     }
     const groupId = await importBookSubscription(good, subscription, true);

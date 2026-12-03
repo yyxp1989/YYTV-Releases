@@ -34,7 +34,6 @@ export function captchaForm(page: Page, config: Config) {
 }
 function bodyFor(fields: Record<string, string>, charset: string) { const encode = (s: string) => [...iconv.encode(s, charset)].map(b => b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || [45, 46, 95, 126].includes(b) ? String.fromCharCode(b) : '%' + b.toString(16).padStart(2, '0').toUpperCase()).join(''); return Object.entries(fields).map(([k, v]) => encode(k) + '=' + encode(v)).join('&'); }
 export function pendingBookChallenge(session: BookSession) { prune(); return [...pending.values()].find(entry => entry.session === session)?.view; }
-export function challengeForSource(sourceId: string) { prune(); return [...pending.values()].find(entry => entry.view.sourceId === sourceId)?.view; }
 async function createChallenge(source: BookSource, session: BookSession, png: Buffer, config: Config, answer: Entry['answer'], refresh: Entry['refresh'], automatic: BookAutomaticVerification, attempts = 0) {
   prune(); for (const [key, entry] of pending) if (entry.session === session) pending.delete(key);
   if (pending.size >= 24) throw new Error('待处理验证码较多，请稍后重试');

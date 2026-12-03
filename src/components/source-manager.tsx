@@ -12,20 +12,16 @@ import {
   ToggleRow,
 } from './settings-shared';
 import { VodSourcesPanel } from './vod-sources-panel';
-import { allLiveSources, isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
-import { withSourcePreference } from '@/lib/source-policy';
-import type { SourceConfig } from '@/lib/types';
+import { useAppStore } from '@/lib/store';
 import { useToast } from './toast';
-import { hostnameOf, validateSourceUrl } from '@/lib/utils';
 import { exportConfig, importConfig } from '@/lib/db';
 import { configBackupSummaryItems } from '@/lib/config-backup';
 import { saveBeforeUpdate } from '@/lib/app-update';
 import { ProfileLocationPanel } from './profile-location-panel';
 import { ProfileCleanupPanel } from './profile-cleanup-panel';
-import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from './auth';
-import { api } from '@/lib/client-api';
 import { BookSourcesPanel } from './books/book-sources';
+import { SourceArchivePanel } from './source-archive-panel';
 
 /**
  * 设置抽屉：顶部两级导航。
@@ -48,7 +44,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
     { id: 'vod', label: '点播源' },
     { id: 'live', label: '直播源' },
     { id: 'books', label: '书源' },
-    { id: 'share', label: '导出与分享' },
+    { id: 'share', label: '所有数据源导出/导入' },
   ],
   prefs: [
     { id: 'playback', label: '播放与过滤' },
@@ -60,16 +56,13 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
 
 const TAB_STORAGE_KEY = 'libretv-settings-tab';
 const OPEN_SETTINGS = 'yytv:open-settings';
-type SettingsTarget = 'profile-cleanup';
 
-export function openSettings(target?: SettingsTarget) {
-  window.dispatchEvent(new CustomEvent(OPEN_SETTINGS, { detail: target }));
+export function openSettings() {
+  window.dispatchEvent(new Event(OPEN_SETTINGS));
 }
 
 export function SourceManagerDrawer() {
   const [open, setOpen] = useState(false);
-  const [focusCleanup, setFocusCleanup] = useState(false);
-  const cleanupScanButton = useRef<HTMLButtonElement>(null);
   const onClose = useCallback(() => setOpen(false), []);
   const tabsId = useId();
   const panelId = `${tabsId}-panel`;
@@ -116,12 +109,7 @@ export function SourceManagerDrawer() {
   }, [primary, secondary]);
 
   useEffect(() => {
-    const show = (event: Event) => {
-      const cleanup = (event as CustomEvent<SettingsTarget | undefined>).detail === 'profile-cleanup';
-      setFocusCleanup(cleanup);
-      if (cleanup) setPrimary('data');
-      setOpen(true);
-    };
+    const show = () => setOpen(true);
     window.addEventListener(OPEN_SETTINGS, show);
     return () => window.removeEventListener(OPEN_SETTINGS, show);
   }, []);
@@ -136,7 +124,6 @@ export function SourceManagerDrawer() {
       className="settings-drawer"
       width="max-w-[560px]"
       resetScrollKey={current}
-      initialFocusRef={focusCleanup ? cleanupScanButton : undefined}
       subheader={
         <div className="settings-navigation">
           <TabRow tabs={PRIMARY_TABS} value={primary} onChange={setPrimary} variant="primary" ariaLabel="设置分类" idPrefix={`${tabsId}-primary`} panelId={panelId} />
@@ -161,9 +148,9 @@ export function SourceManagerDrawer() {
       {current === 'playback' && <PlaybackPanel />}
       {current === 'image' && <ImagePanel />}
       {current === 'home' && <HomePanel />}
-      {current === 'share' && <SourceSharing />}
+      {current === 'share' && open && <SourceArchivePanel />}
       {current === 'books' && <BookSourcesPanel />}
-      {current === 'io' && <div className="settings-data-sections"><ProfileLocationPanel /><ProfileCleanupPanel scanButtonRef={cleanupScanButton} /><HttpCachePanel /><ConfigIoPanel /></div>}
+      {current === 'io' && <div className="settings-data-sections"><ProfileLocationPanel /><ProfileCleanupPanel /><HttpCachePanel /><ConfigIoPanel /></div>}
       </div>
     </Drawer>
   );
@@ -363,157 +350,6 @@ function HomePanel() {
 }
 
 // —— 数据面板 ——
-
-function SourceSharing() {
-  const store = useAppStore();
-  const { toast } = useToast();
-
-  // 发布状态：进行中 + 上一次的发布结果（链接、粘贴板来源与条数）
-  const [publishing, setPublishing] = useState(false);
-  const [published, setPublished] = useState<{
-    url: string;
-    provider: string;
-    sources: number;
-    liveSources: number;
-  } | null>(null);
-
-  /**
-   * 发布当前「已勾选启用」的源：只把真正在参与搜索的源发出去
-   * （未勾选的、以及被自动停用的都排除）。注意这与「导出数据源」的全量语义不同。
-   */
-  const publish = async () => {
-    const seen = new Set<string>();
-    const sources = store.selectedKeys
-      .map((key) => resolveSource(store, key))
-      .filter((s): s is SourceConfig => !!s && validateSourceUrl(s.url) && !isSourceDisabled(store, s.key) && !isInDisabledSubscription(store, s.key))
-      .filter((s) => {
-        const key = s.url.replace(/\/+$/, '');
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .map(({ name, url }) => ({ name, url }));
-
-    const liveSeen = new Set<string>();
-    const liveSources = allLiveSources(store)
-      .filter((s) => store.liveSelectedUrls.includes(s.url))
-      .filter((s) => {
-        if (liveSeen.has(s.url)) return false;
-        liveSeen.add(s.url);
-        return true;
-      })
-      .map(({ name, url, epg }) => ({ name: name || hostnameOf(url), url, epg }));
-
-    if (sources.length === 0 && liveSources.length === 0) {
-      toast('没有已勾选启用的源可发布', 'warning');
-      return;
-    }
-
-    setPublishing(true);
-    try {
-      const result = await api.publishSourceList({ name: 'LibreTV-SourceList', sources, liveSources });
-      setPublished(result);
-      toast(`已发布 ${result.sources} 个点播源、${result.liveSources} 个直播源到 ${result.provider}`, 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '发布失败', 'error');
-    } finally {
-      setPublishing(false);
-    }
-  };
-
-  const copyPublished = () => {
-    if (!published) return;
-    copyToClipboard(published.url).then((ok) =>
-      ok ? toast('订阅链接已复制', 'success') : toast('复制失败，请手动选中复制', 'warning'),
-    );
-  };
-
-  const exportSources = () => {
-    const all = [...store.envSources, ...store.customAPIs].map(source => withSourcePreference(source, store.sourcePreferences));
-    const seen = new Set<string>();
-    const sources = all
-      .filter((s) => {
-        const u = s.url.replace(/\/+$/, '');
-        if (seen.has(u)) return false;
-        seen.add(u);
-        return true;
-      })
-      .map(({ key, name, url, detail, isAdult, scope, preferred, vodGroup }) => ({ name, url, detail, isAdult, scope, preferred, vodGroup, enabled: store.selectedKeys.includes(key) }));
-
-    // 直播源：预置 + 手动 + 订阅导入，按 URL 去重
-    const liveSeen = new Set<string>();
-    const liveSources = [...store.liveEnvSources, ...store.liveSubscriptions]
-      .filter((s) => {
-        if (liveSeen.has(s.url)) return false;
-        liveSeen.add(s.url);
-        return true;
-      })
-      .map(({ name, url, epg }) => ({ name: name || hostnameOf(url), url, epg }));
-
-    const payload = { name: 'YYTV-SourceList', version: 2, exportedAt: Date.now(), sources, liveSources };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `YYTV-SourceList_${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast(`已导出 ${sources.length} 个点播源、${liveSources.length} 个直播源，托管后即可被他人订阅`, 'success');
-  };
-
-  return (
-    <section>
-      <SectionTitle
-        title="导出与分享"
-        extra={
-          <div className="settings-actions">
-            <button
-              className="btn-ghost btn-sm"
-              onClick={exportSources}
-              disabled={
-                store.customAPIs.length + store.envSources.length + store.liveSubscriptions.length + store.liveEnvSources.length ===
-                0
-              }
-            >
-              导出数据源
-            </button>
-            <button
-              className="btn-ghost btn-sm"
-              onClick={() => void publish()}
-              disabled={publishing}
-              title="把当前已勾选启用的源上传到公开粘贴板，生成可直接订阅的链接"
-            >
-              {publishing ? '发布中…' : '发布为链接'}
-            </button>
-          </div>
-        }
-      />
-
-      {/* 发布结果：链接公开可读、粘贴板也可能随时清理，这些风险直接写在这里而不是只在 toast 里闪一下 */}
-      {published && (
-        <div className="mb-3 rounded-lg border border-line bg-chip/60 p-2.5">
-          <div className="flex items-center gap-1.5">
-            <input
-              readOnly
-              value={published.url}
-              className="input flex-1 min-w-0 !py-1.5 text-xs"
-              aria-label="已发布的订阅地址"
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <button className="btn-ghost btn-sm shrink-0" onClick={copyPublished}>
-              复制
-            </button>
-          </div>
-          <p className="mt-1.5 text-[11px] text-faint leading-relaxed">
-            已发布到 {published.provider}（{published.sources} 个点播源、{published.liveSources} 个直播源）。
-            链接内容公开可读，粘贴板也可能随时清理——长期使用建议自行托管。
-          </p>
-        </div>
-      )}
-
-    </section>
-  );
-}
 
 /** 配置导入导出（导出受登录门控；导入前先解析预览再确认，避免误覆盖） */
 function ConfigIoPanel() {

@@ -322,10 +322,3 @@ export async function hgPlayback(origin: string, id: string, ep: number, signal?
   });
   return legacy as HgPlayback;
 }
-
-/** 源测活：解析包 + 首页样本，返回可展示的结果。 */
-export async function hgProbe(origin: string, signal?: AbortSignal): Promise<{ ms: number; count: number; sampleTitle?: string }> {
-  const started = Date.now();
-  const list = await hgHome(origin, { page: 1, size: 3, signal });
-  return { ms: Date.now() - started, count: list.items.length, sampleTitle: list.items[0]?.title };
-}

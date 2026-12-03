@@ -543,6 +543,37 @@ describe('订阅同步的 store 语义', () => {
 });
 
 describe('可撤销删除与订阅同步状态', () => {
+  it('单项移除订阅源后同步保持排除，撤销只恢复对应来源', () => {
+    const url = 'https://feed.example/list.json';
+    const sources = list(['https://first.example/api', 'https://second.example/api', 'https://keep.example/api']);
+    store().addSubscription(url);
+    store().applySubscriptionSources(url, sources, true);
+    const [first, second, kept] = store().customAPIs;
+    store().removeCustomApis([first.key]);
+    const snapshot = store().removeCustomApi(second.key)!;
+
+    expect(store().subscriptions[0].excludedVodUrls).toEqual([first.url, second.url]);
+    store().applySubscriptionSources(url, sources);
+    expect(store().customAPIs.map(source => source.key)).toEqual([kept.key]);
+
+    expect(store().restoreCustomApi(snapshot)).toBe(true);
+    expect(store().subscriptions[0].excludedVodUrls).toEqual([first.url]);
+    expect(store().selectedKeys).toContain(second.key);
+    store().applySubscriptionSources(url, sources);
+    expect(store().customAPIs.map(source => source.url).sort()).toEqual([kept.url, second.url]);
+  });
+
+  it('订阅已移除时撤销不恢复孤立来源', () => {
+    const url = 'https://feed.example/list.json';
+    store().addSubscription(url);
+    store().applySubscriptionSources(url, list(['https://source.example/api']), true);
+    const snapshot = store().removeCustomApi(store().customAPIs[0].key)!;
+    store().removeSubscription(url);
+
+    expect(store().restoreCustomApi(snapshot)).toBe(false);
+    expect(store().customAPIs).toEqual([]);
+  });
+
   it('删除点播源返回快照，撤销后恢复条目与勾选状态', () => {
     useAppStore.setState({
       customAPIs: [{ key: 'manual_0', name: '源A', url: 'https://x/api.php/provide/vod' }],

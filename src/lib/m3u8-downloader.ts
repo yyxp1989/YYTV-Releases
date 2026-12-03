@@ -3,16 +3,8 @@ import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
 import { StreamingTransmuxer } from './mp4-transmuxer';
 
 /**
- * 整集离线下载：
- * - 分片并发下载（默认 8），单分片 3 次重试，已下载分片写入 Cache Storage
- *   （`libretv-dl-v1` 桶）实现网络层断点——中断后续传不再耗流量；
- * - AES-128 解密用 WebCrypto AES-CBC（HLS 标准），不引入 CryptoJS；
- * - 输出：TS 直接顺序拼接；MP4 经 mux.js 流式转封装（边下边写，不聚整集）；
- * - 保存目标（FS Access / 内存）由调用方在用户手势内选好传入，本模块只管写。
- *
- * 文件层断点的现实约束：FS Access 句柄与内存 Blob 都活不过页面刷新，
- * 因此「断点续传」指网络层——刷新后重试同一任务会跳过已下载的分片，
- * 但需要用户重新选择保存位置。
+ * HLS 分片并发下载，按播放顺序写出 TS 或流式转封装 MP4。
+ * Cache Storage 可复用已下载分片。刷新后重试仍需重新选择保存位置。
  */
 
 const DL_CACHE_NAME = 'libretv-dl-v1';
@@ -199,7 +191,6 @@ async function runStreamingJob(ctx: {
   report: (current: number, total: number, status: DownloadProgress['status']) => void;
 }): Promise<void> {
   const { parsed, format, decrypt, target, pause, signal, total, report } = ctx;
-  // MP4 转封装同样是流式的：push 一片立刻产出 fMP4 片段写出，无需聚合整集
   const transmuxer =
     format === 'MP4' ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
   for (let i = 1; i <= total; i++) {

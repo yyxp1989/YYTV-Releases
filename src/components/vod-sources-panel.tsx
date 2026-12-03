@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { isAnimeOnlySource, sourceCheckFingerprint, sourceIdentity, sourceSupportsKind, withSourcePreference } from '@/lib/source-policy';
-import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, subKeyPrefix, useAppStore, vodSourceAvailability } from '@/lib/store';
+import { isSourceDisabled, keyBelongsToSubscription, subKeyPrefix, useAppStore, vodSourceAvailability } from '@/lib/store';
 import { BUILT_IN_VOD_TAGS, isVodCategoryEnabled, matchingSourceCheck, sourceVodTags, vodTagDisplayName, vodTagOptions, withVodSourceBindings, type VodSourceFilter } from '@/lib/vod-source-tags';
 import { sourceCheckPassed } from '@/lib/source-check-quality';
 import { findSourceMirrors } from '@/lib/source-mirrors';
-import { listVodCollections } from '@/lib/vod-collections';
+import { enabledVodCollections, listVodCollections } from '@/lib/vod-collections';
 import { api } from '@/lib/client-api';
 import { normalizeUrl } from '@/lib/source-list';
 import type { SourceCheckRecord, SourceCheckTarget, SourceConfig } from '@/lib/types';
@@ -96,10 +96,7 @@ export function VodSourcesPanel() {
   const sorted = all.sort((a, b) => Number(b.preferred === true) - Number(a.preferred === true));
   const collections = listVodCollections(sorted, store.subscriptions);
   const collectionBySource = new Map(collections.flatMap(collection => collection.rows.map(row => [row.key, collection] as const)));
-  const exportCollections = collections.flatMap(collection => {
-    const rows = collection.rows.filter(row => selectedKeys.has(row.key) && !isInDisabledSubscription(store, row.key));
-    return rows.length ? [{ ...collection, rows }] : [];
-  });
+  const exportCollections = enabledVodCollections(store);
 
   const groups = store.subscriptions.flatMap(subscription => {
     const prefix = subKeyPrefix(subscription.url);
@@ -125,7 +122,7 @@ export function VodSourcesPanel() {
   const activeGroup = collection?.id ?? (groupFilter === 'independent' ? 'independent' : 'all');
   const groupRows = group?.rows ?? collection?.rows ?? (activeGroup === 'all' ? sorted : []);
   const nestedGroups = collection?.kind === 'collection' ? groups.filter(row => row.nested && JSON.stringify([row.subscription.url]) === collection.id) : [];
-  const activeCategory = category === 'all' || groupRows.some(row => kinds.get(row.key)?.has(category)) ? category : 'all';
+  const activeCategory = category !== 'all' && tagNames.has(category) ? category : 'all';
   const inUse = (row: SourceConfig) => activeCategory === 'all' ? enabled(row) : categoryAvailable(row, activeCategory);
   const visible = groupRows.filter(row => matches(row, inUse(row), [collectionBySource.get(row.key)?.name, bySource.get(row.key)?.name].filter(Boolean).join(' ')) &&
     (activeCategory === 'all' || kinds.get(row.key)?.has(activeCategory)));
@@ -193,6 +190,7 @@ export function VodSourcesPanel() {
         groupName={activeGroup === 'all' && sourceCollection?.kind !== 'standalone' ? sourceCollection?.name : undefined}
         onGroup={() => { if (sourceCollection) showGroup(sourceCollection.id); }}
         editable={(!owner || owner.subscription.local === true) && customKeys.has(source.key)}
+        removable={customKeys.has(source.key)}
         showHealth={isSourceDisabled(store, source.key)}
         result={diagnostics(source)} mirrorName={mirrors.get(source.key)} kind={activeCategory} checking={checks.checking.has(source.key)} testing={!!checks.progress || importBusy}
         categoryLabels={categoryLabels(source)} onClassify={() => setClassificationKeys([source.key])}
@@ -379,7 +377,8 @@ function SourceCategoryTags({ label, rows, kinds, options, active, onSelect, isA
 }) {
   const tags = options.flatMap(({ id, name }) => {
     const matches = rows.filter(row => kinds.get(row.key)?.has(id));
-    return matches.length ? [{ id, name, count: matches.length, available: matches.filter(row => isAvailable(row, id)).length }] : [];
+    return matches.length || active === id
+      ? [{ id, name, count: matches.length, available: matches.filter(row => isAvailable(row, id)).length }] : [];
   });
   if (!tags.length) return null;
   return <div className="flex flex-wrap gap-1.5" role="group" aria-label={label}>
@@ -397,10 +396,10 @@ const AVAILABILITY_LABELS: Record<RowAvailability, string> = {
   'category-off': '当前分类未参与取源', cooling: '自动暂停', invalid: '源地址无效', 'no-category': '暂无可用分类', 'h-off': 'H 分页已关闭',
 };
 
-function VodSourceRow({ source, selected, availability, groupName, onGroup, editable, showHealth,
+function VodSourceRow({ source, selected, availability, groupName, onGroup, editable, removable, showHealth,
   result, mirrorName, kind, checking, testing, editing, picked, categoryLabels, onClassify, onPick, onEdit, onStopEdit, onSaved, onTest }: {
   source: SourceConfig; selected: boolean; availability: RowAvailability; groupName?: string; onGroup: () => void;
-  editable: boolean; showHealth: boolean;
+  editable: boolean; removable: boolean; showHealth: boolean;
   result?: SourceCheckRecord; mirrorName?: string; kind: Kind; checking: boolean; testing: boolean; editing: boolean; picked?: boolean;
   categoryLabels: { name: string; enabled: boolean }[]; onClassify: () => void;
   onPick: () => void; onEdit: () => void; onStopEdit: () => void; onSaved: (saved: SourceConfig) => void; onTest: () => void;
@@ -410,7 +409,7 @@ function VodSourceRow({ source, selected, availability, groupName, onGroup, edit
     const snapshot = useAppStore.getState().removeCustomApi(source.key);
     if (snapshot) toast(`已移除「${source.name}」`, 'info', { action: { label: '撤销', onClick: () => {
       const ok = useAppStore.getState().restoreCustomApi(snapshot);
-      toast(ok ? '已恢复' : '此源已重新添加', ok ? 'success' : 'warning');
+      toast(ok ? '已恢复' : '无法撤销移除', ok ? 'success' : 'warning');
     } } });
   };
   if (editing) return <li className="rounded-xl bg-card p-3.5"><SourceForm key={source.key} initial={source}
@@ -455,10 +454,9 @@ function VodSourceRow({ source, selected, availability, groupName, onGroup, edit
           aria-label={`优先使用 ${source.name}`} aria-pressed={source.preferred === true}
           onClick={() => useAppStore.getState().setSourcePreferred(source.key, source.preferred !== true)}>{source.preferred ? '取消优先' : '设为优先'}</button>
         <button type="button" className="btn-ghost btn-sm min-h-8" onClick={onClassify} aria-label={`调整 ${source.name} 的分类`}>分类</button>
-        {editable && <>
-          <button type="button" className="btn-ghost btn-sm min-h-8" onClick={onEdit} aria-label={`编辑 ${source.name}`}>编辑</button>
-          <button type="button" className="btn-ghost btn-sm min-h-8 ml-auto hover:text-danger" onClick={remove} aria-label={`移除 ${source.name}`}>移除</button>
-        </>}
+        {editable && <button type="button" className="btn-ghost btn-sm min-h-8" onClick={onEdit} aria-label={`编辑 ${source.name}`}>编辑</button>}
+        {removable && <button type="button" className="btn-ghost btn-sm min-h-8 ml-auto hover:text-danger"
+          onClick={remove} aria-label={`移除 ${source.name}`}>移除</button>}
       </div>
     </>}
   </li>;

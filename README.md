@@ -81,20 +81,14 @@ App 启动后约 3 秒自动检查软件更新，运行中每 **5 小时**检查
 
 构建环境需要 Apple Silicon Mac、Node.js **22.12 或更新版本**、npm 和 Xcode Command Line Tools。原生更新助手由 Swift 编译；使用者安装成品时无需这些开发工具。
 
-安装依赖并构建 `.app`：
+安装依赖并构建 App 和 ZIP。
 
 ```sh
 npm ci
 npm run desktop:pack
 ```
 
-生成升级 ZIP：
-
-```sh
-npm run desktop:dist
-```
-
-构建产物位于 `dist/`，应用位于 `dist/mac-arm64/YYTV.app`。用 `-- --dmg` 额外生成 DMG，用 `-- --source` 生成供独立托管的本地对应源码包。正式发行页提供升级 ZIP、签名更新清单、校验和与对应源码链接说明。
+成品位于 `dist/`，App 路径为 `dist/mac-arm64/YYTV.app`。`npm run desktop:dist` 同时复制使用说明，支持 `-- --dmg` 生成 DMG，或 `-- --source` 生成可独立托管的本地源码包。正式发行页提供升级 ZIP、签名清单、校验和与对应源码链接。
 
 从源码启动桌面开发版：
 

@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
 import { useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
-import { compactRemarks, formatRemarks } from '@/lib/remarks';
+import { compactRemarks } from '@/lib/remarks';
 import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
 import { FollowButton } from './follow-button';
@@ -20,11 +20,7 @@ export { aggregateResults } from '@/lib/catalog';
 
 const catalogCardLabel = (label: string) => label === '里番动漫' ? '里番' : label;
 
-/**
- * 聚合影片卡片：
- * - 单源：点击直接打开该源详情（与旧体验一致）；
- * - 多源：默认进入统一选集并自动优选；用户需要时再展开手动来源。
- */
+/** 聚合结果默认打开详情，多源卡片可展开手动选源。 */
 export function AggregatedCard({
   group,
   onOpen,
@@ -32,7 +28,7 @@ export function AggregatedCard({
   showQuality = true,
   showAdultBadge = true,
   catalogSection,
-  ranking,
+  ranking, coverAction, status, openLabel,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem, candidates?: SearchResultItem[], manual?: boolean) => void;
@@ -42,6 +38,9 @@ export function AggregatedCard({
   showAdultBadge?: boolean;
   catalogSection?: 'movie' | 'anime';
   ranking?: { position: number; metricLabel?: string; metricValue?: number };
+  coverAction?: ReactNode;
+  status?: ReactNode;
+  openLabel?: string;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -68,10 +67,7 @@ export function AggregatedCard({
 
   const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
 
-  // 收起态就要有结论：先读缓存（展开时才真正探测）。
-  // 用稳定的来源标识追踪流式新增结果，避免依赖数组身份。
-  // 搜索页重渲染可能重建分组对象，
-  // 用数组做依赖会让这个 effect 每帧触发，进而 setState 死循环。
+  // 用稳定的片源标识读取画质缓存，避免流式搜索重建数组时反复触发。
   const groupSourcesKey = group.items.map((item) => `${item.sourceKey}:${item.vodId}`).join('|');
   useEffect(() => {
     if (showQuality) prime(group.items);
@@ -129,15 +125,16 @@ export function AggregatedCard({
       ref={inViewRef}
       data-rank={ranking?.position}
       className={cn('card', showCatalogMetadata ? 'adult-media-card hover:border-accent/50' : !multi && 'hover:scale-[1.02] hover:shadow-md',
-        multi && expanded && 'ring-1 ring-accent/40')}
+        multi && expanded && 'ring-1 ring-accent/40', !!coverAction && 'adult-action-card')}
     >
+      {coverAction && <div className="adult-cover-action">{coverAction}</div>}
       {/* 不用 h-full：展开面板需要撑高卡片，等高裁切会让面板不可见 */}
       <div
         className={cn('flex cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60',
           showCatalogMetadata ? 'flex-col' : 'h-full')}
         role="button"
         tabIndex={0}
-        aria-label={`${ranking ? `第 ${ranking.position} 名，` : ''}${group.name}，${showCatalogMetadata ? '查看详情' : '自动优选播放'}`}
+        aria-label={`${ranking ? `第 ${ranking.position} 名，` : ''}${group.name}，${openLabel ?? (showCatalogMetadata ? '查看详情' : '自动优选播放')}`}
         aria-describedby={previewSynopsis ? synopsisId : undefined}
         onClick={activate}
         onKeyDown={(e) => {
@@ -147,7 +144,7 @@ export function AggregatedCard({
           }
         }}
       >
-        <div className={cn(posterClass, !poster && (showCatalogMetadata ? 'is-empty' : 'flex items-center justify-center'))}>
+        <div className={cn(posterClass, !!coverAction && 'adult-action-poster', !poster && (showCatalogMetadata ? 'is-empty' : 'flex items-center justify-center'))}>
           {poster ? <>
             <SmartImage
               key={poster}
@@ -182,6 +179,7 @@ export function AggregatedCard({
             <h3 className="font-semibold text-base text-content mb-1.5 line-clamp-2" title={group.name}>
               {group.name}
             </h3>
+            {status}
             {actors.length > 0 && <p className="truncate text-sm text-muted mb-1.5" title={actors.join('、')}>{actors.slice(0, 3).join('、')}</p>}
             {productionCompany && <p className="truncate text-sm text-muted mb-1.5" title={productionCompany}>制作公司 · {productionCompany}</p>}
             <div className="flex flex-wrap gap-1 mb-1.5">
@@ -327,68 +325,6 @@ export function AggregatedCard({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** 影片卡片：封面加载失败时逐级降级到占位图（未聚合的单一结果使用） */
-export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: () => void }) {
-  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
-  const customImageProxy = useAppStore((s) => s.customImageProxy);
-  const [imgFailed, setImgFailed] = useState(false);
-  const showImg = !!item.pic && !imgFailed;
-
-  return (
-    <div
-      className="card cursor-pointer hover:scale-[1.02] hover:shadow-md h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-      role="button"
-      tabIndex={0}
-      onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          // 阻止空格触发页面滚动（AggregatedCard 已是此写法，此处对齐）
-          e.preventDefault();
-          onClick();
-        }
-      }}
-    >
-      <div className="flex h-full">
-        {showImg ? (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip">
-            <SmartImage
-              url={item.pic}
-              mode={imageProxyMode}
-              customProxy={customImageProxy}
-              alt={item.name}
-              className="h-full w-full object-cover"
-              onExhausted={() => setImgFailed(true)}
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
-          </div>
-        ) : (
-          <div className="flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip flex items-center justify-center">
-            <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
-            </svg>
-          </div>
-        )}
-
-        <div className="p-2.5 flex flex-col flex-grow min-w-0">
-          <div className="flex-grow">
-            <h3 className="font-semibold text-base text-content mb-1.5 line-clamp-2" title={item.name}>
-              {item.name}
-            </h3>
-            <div className="flex flex-wrap gap-1 mb-1.5">
-              {item.typeName && <span className="tag bg-accent/15 text-accent">{item.typeName}</span>}
-              {item.year && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{item.year}</span>}
-            </div>
-            <p className="text-sm text-muted line-clamp-2 mb-2">{formatRemarks(item.remarks) || '暂无介绍'}</p>
-          </div>
-          <div className="flex items-center justify-between mt-auto pt-1.5 border-t border-line">
-            <span className="tag bg-chip text-muted truncate max-w-[80%]">{item.sourceName}</span>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

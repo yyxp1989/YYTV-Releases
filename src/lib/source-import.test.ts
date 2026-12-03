@@ -30,6 +30,13 @@ describe('local source import', () => {
     expect(result.patch.liveSelectedUrls).toEqual(['https://live.example/b.m3u']);
     expect(result.patch.liveSubscriptions[0]).toEqual(before.liveSubscriptions[0]);
   });
+  it('keeps a new disabled live source disabled', () => {
+    const result = planSourceImport(state(), { sources: [], liveSources: [
+      { name: '停用直播', url: 'https://live.example/off.m3u', enabled: false },
+    ] });
+    expect(result.patch.liveSelectedUrls).toEqual([]);
+    expect(result.patch.liveSubscriptions).toEqual([{ name: '停用直播', url: 'https://live.example/off.m3u', fromSubscriptions: [] }]);
+  });
   it('parses standard source JSON but rejects arbitrary config backups and no usable items', async () => {
     expect((await parseSourceListText('{"sources":[{"name":"示例","url":"https://example.com/api"}]}')).sources).toHaveLength(1);
     await expect(parseSourceListText('{"name":"YYTV-Settings","data":{}}')).rejects.toThrow();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type Ref } from 'react';
+import { useEffect, useState } from 'react';
 import { formatCacheBytes } from '@/lib/video-cache-groups';
 import type { ProfileCleanupGroup, ProfileCleanupItem, ProfileCleanupResult } from '@/lib/profile-cleanup';
 import { SectionTitle } from './settings-shared';
@@ -14,7 +14,7 @@ const labels: Record<ProfileCleanupGroup, string> = {
   legacyHghub: '旧模块资料',
 };
 
-export function ProfileCleanupPanel({ scanButtonRef }: { scanButtonRef: Ref<HTMLButtonElement> }) {
+export function ProfileCleanupPanel() {
   const desktopMedia = useDesktopMedia();
   const [items, setItems] = useState<ProfileCleanupItem[] | null>(null);
   const [selected, setSelected] = useState<ProfileCleanupGroup[]>([]);
@@ -54,8 +54,8 @@ export function ProfileCleanupPanel({ scanButtonRef }: { scanButtonRef: Ref<HTML
   const available = items?.some(item => item.count);
   return <section className="profile-location-panel" aria-label="清理配置目录">
     <SectionTitle title="清理配置目录" />
-    <p className="profile-location-help">清理完成后 YYTV 可正常运行，继续使用当前配置、登录、关注和进度。当前版本和回滚版本的运行文件会保留。</p>
-    <button ref={scanButtonRef} type="button" className="btn-ghost text-sm" disabled={!!phase} onClick={() => void scan()}>
+    <p className="profile-location-help">清理完成后 YYTV 可正常运行，继续使用当前配置、登录、关注和进度。当前运行文件和仍用于恢复的文件会保留。</p>
+    <button type="button" className="btn-ghost text-sm" disabled={!!phase} onClick={() => void scan()}>
       {phase === 'scanning' ? '正在扫描…' : items ? '重新扫描' : '扫描可清理项'}
     </button>
     {items && (available ? <>

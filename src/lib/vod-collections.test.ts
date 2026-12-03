@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { readVodCollections, VOD_COLLECTION_FORMAT, writeVodCollections } from './vod-collection-format';
-import { listVodCollections } from './vod-collections';
+import { enabledVodCollections, listVodCollections } from './vod-collections';
 import { subKeyPrefix } from './store';
 import type { SourceConfig } from './types';
 import { parseSourceListText } from './source-list-input';
@@ -39,4 +39,21 @@ it('rejects unknown versions and keeps the first source owner across duplicate c
   ] };
   expect(readVodCollections(payload)).toMatchObject({ duplicates: 1, vodCollections: [{ name: '甲' }] });
   expect(() => readVodCollections({ ...payload, version: 7 })).toThrow('不支持此 YYTV 点播源文件版本');
+});
+
+it('only lists enabled, deduplicated sources from active groups for export', () => {
+  const subscription = { url: 'https://feeds.example/list.json', name: '集合', disabledVodGroups: ['停用组'] };
+  const source = (key: string, url: string, vodGroup?: string) => ({ key, url, vodGroup, name: key });
+  const collections = enabledVodCollections({
+    envSources: [],
+    customAPIs: [
+      source('manual', 'https://vod.example/api'),
+      source('duplicate', 'https://VOD.example:443/api/'),
+      source('disabled', 'https://off.example/api'),
+      source(subKeyPrefix(subscription.url) + '_0', 'https://group.example/api', '停用组'),
+    ],
+    selectedKeys: ['manual', 'duplicate', subKeyPrefix(subscription.url) + '_0'],
+    subscriptions: [subscription], sourcePreferences: {},
+  });
+  expect(collections.flatMap(collection => collection.rows.map(row => row.key))).toEqual(['manual']);
 });

@@ -30,11 +30,14 @@ export async function parseSourceListText(text: string, options: { sourceUrl?: s
   const data = parseSubscriptionJson(text);
   const parsed = readVodCollections(data) ?? parseSubscriptionPayload(data);
   const sources = parsed.sources.filter(source => isValidProxyUrl(source.url) && (!source.hg || isValidProxyUrl(source.hg.origin)));
-  const checked = await Promise.all(parsed.liveSources.map(async source => {
-    if (!(await checkLiveUrlAllowed(source.url)).ok) return null;
-    return source.epg && !(await checkLiveUrlAllowed(source.epg)).ok ? { ...source, epg: undefined } : source;
-  }));
-  const liveSources = checked.filter((source): source is NonNullable<typeof source> => source !== null);
+  const liveSources: SourceListPayload['liveSources'] = [];
+  for (let start = 0; start < parsed.liveSources.length; start += 16) {
+    const checked = await Promise.all(parsed.liveSources.slice(start, start + 16).map(async source => {
+      if (!(await checkLiveUrlAllowed(source.url)).ok) return null;
+      return source.epg && !(await checkLiveUrlAllowed(source.epg)).ok ? { ...source, epg: undefined } : source;
+    }));
+    for (const source of checked) if (source) liveSources.push(source);
+  }
   const stats = withSkipped(parsed.stats, 'invalidUrl', parsed.sources.length - sources.length + parsed.liveSources.length - liveSources.length);
   if (!sources.length && !liveSources.length) {
     const detail = describeParseStats(stats);

@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { SOURCE_IMPORT_MAX_BYTES } from '@/lib/source-import';
-import { writeVodCollections, type VodCollection } from '@/lib/vod-collection-format';
+import { vodCollectionsJson, type VodCollection } from '@/lib/vod-collection-format';
+import { useAppStore } from '@/lib/store';
+import { downloadSourceFile, SOURCE_JSON_FILENAMES } from '@/lib/source-export';
 import { Icon } from './icon';
 import { useToast } from './toast';
 
@@ -23,17 +25,8 @@ export function VodSourceExport({ collections, onClose }: { collections: VodColl
 
   function save() {
     try {
-      const payload = writeVodCollections(selected);
-      const count = payload.collections.reduce((sum, collection) => sum + collection.groups.reduce((n, group) => n + group.sources.length, 0), 0);
-      if (!count) throw new Error('所选集合中没有可导出的点播源。');
-      const file = new Blob([JSON.stringify(payload, null, 2) + '\n'], { type: 'application/json' });
-      if (file.size > SOURCE_IMPORT_MAX_BYTES) throw new Error('导出文件超过 2 MB，请减少所选集合。');
-      const address = URL.createObjectURL(file);
-      const link = document.createElement('a');
-      link.href = address;
-      link.download = `YYTV-点播源-${new Date().toLocaleDateString('sv-SE')}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(address), 1000);
+      const { file, count } = vodCollectionsJson(selected, SOURCE_IMPORT_MAX_BYTES, useAppStore.getState().vodSourceTags);
+      downloadSourceFile(file, SOURCE_JSON_FILENAMES.vod);
       toast(`已导出 ${count} 个点播源`, 'success');
       onClose();
     } catch (failure) {

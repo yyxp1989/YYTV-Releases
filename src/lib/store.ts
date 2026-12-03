@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceCheckRecord, SourceCheckTarget, SourceSearchOutcome } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceCheckRecord, SourceCheckTarget, SourceListPayload, SourceSearchOutcome } from './types';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
 import { clearLiveProbeResultsDb, loadLiveProbeResults, saveLiveProbeResults } from './db';
@@ -86,6 +86,7 @@ export interface RemovedSourceSnapshot {
   entry: SourceConfig;
   selected: boolean;
   check?: SourceCheckRecord;
+  subscriptionUrl?: string;
 }
 
 /** 删除直播源后的撤销快照 */
@@ -204,6 +205,7 @@ interface AppState extends AppSettings {
   envSources: SourceConfig[];
   /** 已向用户展示过并自动勾选过的预置源 key（持久化：用户取消勾选后不再反复勾上） */
   envKeysSeen: string[];
+  sourcePresetsSuppressed: boolean;
   /** Old preset definitions recovered locally and kept as user sources; handled keys prevent resurrection after deletion. */
   legacySourceKeysMigrated: string[];
   legacySourceRecoveryUnavailable: boolean;
@@ -261,7 +263,7 @@ interface AppState extends AppSettings {
   applySubscriptionSources: (subUrl: string, list: (Omit<SourceConfig, 'key'> & { enabled?: boolean })[], reviewed?: boolean) => number;
   restorePreviousSubscriptionVod: (subUrl: string) => boolean;
   /** 用订阅内容整体替换该订阅名下的直播源，返回新增数量 */
-  applySubscriptionLive: (subUrl: string, list: Omit<LiveSourceConfig, 'key'>[]) => number;
+  applySubscriptionLive: (subUrl: string, list: SourceListPayload['liveSources']) => number;
   setLiveEnvSources: (list: LiveSourceConfig[]) => void;
   addLiveSubscription: (url: string, name?: string, epg?: string) => void;
   /** 删除直播源；返回被删快照供撤销，不存在时返回 null */
@@ -335,6 +337,7 @@ export const useAppStore = create<AppState>()(
       customAPIs: [],
       envSources: [],
       envKeysSeen: [],
+      sourcePresetsSuppressed: false,
       legacySourceKeysMigrated: [],
       legacySourceRecoveryUnavailable: false,
       subscriptions: [],
@@ -406,14 +409,13 @@ export const useAppStore = create<AppState>()(
       },
 
       removeCustomApi: (key) => {
-        const entry = get().customAPIs.find((a) => a.key === key);
+        const state = get();
+        const entry = state.customAPIs.find(source => source.key === key);
         if (!entry) return null;
-        const selected = get().selectedKeys.includes(key);
-        set({
-          customAPIs: get().customAPIs.filter((a) => a.key !== key),
-          selectedKeys: get().selectedKeys.filter((k) => k !== key),
-        });
-        return { entry, selected };
+        const selected = state.selectedKeys.includes(key);
+        const owner = state.subscriptions.find(sub => keyBelongsToSubscription(key, subKeyPrefix(sub.url)));
+        state.removeCustomApis([key]);
+        return { entry, selected, subscriptionUrl: owner?.url };
       },
 
       removeCustomApis: (keys) => {
@@ -433,13 +435,19 @@ export const useAppStore = create<AppState>()(
         return removed.length;
       },
 
-      restoreCustomApi: ({ entry, selected }) => {
-        // key 已被重新占用（如订阅重新同步生成了同 key 的源）时放弃撤销，避免出现重复条目
-        if ([...get().customAPIs, ...get().envSources].some(source => source.key === entry.key ||
-          sourceIdentity(source.url) === sourceIdentity(entry.url))) return false;
+      restoreCustomApi: ({ entry, selected, subscriptionUrl }) => {
+        const state = get();
+        const address = sourceIdentity(entry.url);
+        if ([...state.customAPIs, ...state.envSources].some(source => source.key === entry.key ||
+          sourceIdentity(source.url) === address)) return false;
+        const owner = subscriptionUrl ? state.subscriptions.find(sub => sub.url === subscriptionUrl) : undefined;
+        if (subscriptionUrl && !owner) return false;
         set({
-          customAPIs: [...get().customAPIs, entry],
-          selectedKeys: selected ? [...get().selectedKeys, entry.key] : get().selectedKeys,
+          customAPIs: [...state.customAPIs, entry],
+          selectedKeys: selected ? [...state.selectedKeys, entry.key] : state.selectedKeys,
+          subscriptions: owner ? state.subscriptions.map(sub => sub === owner
+            ? { ...sub, excludedVodUrls: sub.excludedVodUrls?.filter(url => url !== address) }
+            : sub) : state.subscriptions,
         });
         return true;
       },
@@ -461,6 +469,7 @@ export const useAppStore = create<AppState>()(
       setSelectedKeys: (keys) => set({ selectedKeys: keys }),
 
       setEnvSources: (list) => {
+        if (get().sourcePresetsSuppressed) return;
         // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回
         const seen = new Set(get().envKeysSeen);
         const freshKeys = list.map((s) => s.key).filter((k) => !seen.has(k));
@@ -611,6 +620,7 @@ export const useAppStore = create<AppState>()(
         const byUrl = new Map(existing.map((s) => [s.url, s]));
         const nextByUrl = new Map<string, LiveSubscription>();
         const orphanUrls = new Set<string>();
+        const newEnabledUrls: string[] = [];
 
         // 多归属：同一 M3U 可被多个订阅共享引用，仅追加归属而不重复导入条目；
         // 手动添加的源（无订阅归属）由用户完全掌控，订阅不接管。
@@ -619,6 +629,7 @@ export const useAppStore = create<AppState>()(
           const current = byUrl.get(s.url);
           if (!current) {
             nextByUrl.set(s.url, { url: s.url, name: s.name, epg: s.epg, fromSubscriptions: [subUrl] });
+            if (s.enabled !== false) newEnabledUrls.push(s.url);
           } else if (current.fromSubscriptions.length === 0 || current.fromSubscriptions.includes(subUrl)) {
             nextByUrl.set(s.url, current);
           } else {
@@ -643,14 +654,13 @@ export const useAppStore = create<AppState>()(
         }
 
         // 仅首次出现的源自动启用；已存在的维持用户勾选（停用不会被同步反复勾回）
-        const freshUrls = [...nextByUrl.values()].filter((s) => !byUrl.has(s.url)).map((s) => s.url);
 
         set({
           liveSubscriptions: [...nextByUrl.values()],
           liveSelectedUrls: [
             ...new Set([
               ...get().liveSelectedUrls.filter((u) => !orphanUrls.has(u)),
-              ...freshUrls,
+              ...newEnabledUrls,
             ]),
           ],
           liveRecent: get().liveRecent.filter((r) => !r.sourceUrl || !orphanUrls.has(r.sourceUrl)),
@@ -660,6 +670,7 @@ export const useAppStore = create<AppState>()(
       },
 
       setLiveEnvSources: (list) => {
+        if (get().sourcePresetsSuppressed) return;
         // 预置直播源首次出现时自动启用；用户此后停用不会被反复勾回
         const seen = new Set(get().liveEnvKeysSeen);
         const freshUrls = list.filter((s) => !seen.has(s.key)).map((s) => s.url);
@@ -1081,6 +1092,7 @@ export const useAppStore = create<AppState>()(
         selectedKeys: s.selectedKeys,
         sourcePreferences: s.sourcePreferences,
         envKeysSeen: s.envKeysSeen,
+        sourcePresetsSuppressed: s.sourcePresetsSuppressed,
         legacySourceKeysMigrated: s.legacySourceKeysMigrated,
         subscriptions: s.subscriptions,
         liveEnvKeysSeen: s.liveEnvKeysSeen,

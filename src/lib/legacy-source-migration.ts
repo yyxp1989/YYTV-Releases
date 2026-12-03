@@ -6,8 +6,10 @@ import { flushPendingPersistStrict } from './persist-storage';
 interface MigrationState {
   customAPIs: SourceConfig[]; envKeysSeen: string[]; selectedKeys: string[];
   legacySourceKeysMigrated: string[];
+  sourcePresetsSuppressed?: boolean;
 }
 export function pendingLegacySourceKeys(state: MigrationState): string[] {
+  if (state.sourcePresetsSuppressed) return [];
   const handled = new Set(state.legacySourceKeysMigrated || []);
   return [...new Set([...state.envKeysSeen, ...state.selectedKeys])].filter(key => /^env_\d{1,3}$/.test(key) && !handled.has(key)).slice(0, 100);
 }
@@ -37,6 +39,7 @@ export function recoverLegacyPresetSources(): Promise<void> {
     try {
       const result = await window.libreTVDesktop!.legacySources(keys);
       const before = useAppStore.getState();
+      if (before.sourcePresetsSuppressed) return;
       const patch = planLegacySourceMigration(before, result.sources);
       useAppStore.setState(patch);
       try { flushPendingPersistStrict(); }
@@ -47,7 +50,7 @@ export function recoverLegacyPresetSources(): Promise<void> {
       }
       useAppStore.setState({ legacySourceRecoveryUnavailable: pendingLegacySourceKeys(useAppStore.getState()).length > 0 });
     } catch (error) {
-      useAppStore.setState({ legacySourceRecoveryUnavailable: true });
+      if (!useAppStore.getState().sourcePresetsSuppressed) useAppStore.setState({ legacySourceRecoveryUnavailable: true });
       throw error;
     }
   })().finally(() => { recovering = undefined; });

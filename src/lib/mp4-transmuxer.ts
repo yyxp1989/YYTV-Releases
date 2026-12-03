@@ -2,13 +2,7 @@
 // @ts-expect-error - mux.js 没有完整的 TypeScript 类型定义
 import muxjs from 'mux.js';
 
-/**
- * MP4 转封装（基于 mux.js）。
- *
- * HLS 的 TS 分片对浏览器不可直接播放，下载产物要做 TS→fMP4 转封装：
- * mux.js 的 Transmuxer 每次 flush 产出一段 fMP4（首次含 initSegment），
- * 因此可以边下载边流式写入文件，不需要把整集聚合在内存里。
- */
+/** mux.js 每次 flush 输出 fMP4 片段，首段包含初始化信息，可逐片写盘。 */
 
 /** mux.js 写 mvhd 时用的 movie timescale（90kHz） */
 const MOVIE_TIMESCALE = 90_000;
@@ -47,19 +41,13 @@ function walkBoxes(
 }
 
 /**
- * 把 mux.js 初始化段里的「未知时长」哨兵值替换成真实时长。
- *
- * mux.js 的 `moov` 恒为 `mvhd(0xffffffff)`（`trak` 里 `tkhd` 同样），而它的 mvhd
- * timescale 是 90000 —— 于是任何按 mvhd 读时长的播放器/资源管理器都会得到
- * 0xFFFFFFFF / 90000 ≈ 47721.86s ≈ 13:15:21，即「每集下载出来都是 13 小时多」。
- * 与片源无关，是封装层问题，只能在写出 initSegment 前就地回填。
- *
- * 只处理 version 0（mux.js 实际产物）；version 1 的 8 字节 duration 不改写。
+ * 写出初始化段前回填 version 0 的 mvhd 和 tkhd 时长。
+ * 播放器可能把 90 kHz 的未知时长哨兵 0xffffffff 显示成 13 小时。
  */
 export function patchInitSegmentDuration(init: Uint8Array, seconds: number): Uint8Array {
   if (!Number.isFinite(seconds) || seconds <= 0) return init;
   const ticks = Math.min(Math.round(seconds * MOVIE_TIMESCALE), UNKNOWN_DURATION - 1);
-  // 复制一份：initSegment 由 mux.js 内部生成，直接改可能污染其复用缓冲
+  // 复制初始化段，避免修改 mux.js 持有的缓冲。
   const out = init.slice();
   walkBoxes(out, 0, out.length, (type, payload, boxEnd) => {
     if (type !== 'moov') return;
@@ -164,22 +152,4 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   out.set(a, 0);
   out.set(b, a.length);
   return out;
-}
-
-/** 批量转封装：push 全部分片后一次 flush，聚合为 MP4 Blob（内存型，适合小体量） */
-export function transmuxTSToMP4(tsSegments: Uint8Array[], duration?: number): Blob {
-  const transmuxer = new muxjs.mp4.Transmuxer({ keepOriginalTimestamps: true });
-  const chunks: Uint8Array[] = [];
-  let initWritten = false;
-  transmuxer.on('data', (segment: any) => {
-    if (!initWritten) {
-      const init = new Uint8Array(segment.initSegment);
-      chunks.push(duration ? patchInitSegmentDuration(init, duration) : init);
-      initWritten = true;
-    }
-    chunks.push(new Uint8Array(segment.data));
-  });
-  for (const ts of tsSegments) transmuxer.push(ts);
-  transmuxer.flush();
-  return new Blob(chunks.map((c) => c.buffer as ArrayBuffer), { type: 'video/mp4' });
 }

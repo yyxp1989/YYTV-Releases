@@ -13,12 +13,11 @@ export async function bookApi<T>(source: BookSource, action: string, data: Recor
   const interactiveProbe = action === 'probe' && options.verification === 'wait';
   if (payload.challenge && (res.status === 409 || res.ok && interactiveProbe) && options.verification !== 'silent' && typeof window !== 'undefined' && (interactiveProbe || action !== 'probe' && window.location.pathname.startsWith('/library'))) {
     const answer = askBookVerification(payload.challenge, signal);
-    // Aggregated searches release their worker immediately, so three manual
-    // challenges cannot occupy every slot and starve the working sources.
+    // 聚合搜索先释放待验证的并发槽，其他书源继续查询。
     if (options.verification === 'defer') { void answer; throw new Error('此来源待验证码处理，其他来源继续查询'); }
     if (await answer) {
     signal?.throwIfAborted();
-    // One verified retry; do not recurse into repeated dialogs indefinitely.
+    // 验证成功后只重试一次，避免重复弹窗。
     const retry = await fetch('/api/books', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source, action, ...data }), signal }), value = await retry.json();
     if (!retry.ok) throw new Error(value.error || '验证后查询失败，请重试'); return value.result as T;
     }

@@ -25,12 +25,14 @@ export interface SubscriptionSyncResult {
   stats?: SubscriptionParseStats;
 }
 
-export async function syncSourceSubscription(rawUrl: string): Promise<SubscriptionSyncResult> {
+export async function syncSourceSubscription(rawUrl: string, options?: { preset?: boolean }): Promise<SubscriptionSyncResult> {
   // 统一归一化（trim + 去尾斜杠）：与 DEFAULT_SUBSCRIPTIONS 预置地址保持同一形态，
   // 避免同一订阅地址因尾斜杠差异被存成两条订阅
   const url = normalizeSubscriptionUrl(rawUrl);
   try {
-    return applySourceSubscription(url, await api.fetchSourceList(url));
+    const payload = await api.fetchSourceList(url);
+    if (options?.preset && useAppStore.getState().sourcePresetsSuppressed) return { vodCount: 0, liveCount: 0 };
+    return applySourceSubscription(url, payload);
   } catch (err) {
     // 记录失败状态供订阅列表展示（首次添加未成功时不产生条目）；已导入的旧数据保持不动
     const message = err instanceof Error ? err.message : '订阅同步失败';
@@ -93,6 +95,7 @@ const ENV_SUB_RESYNC_MS = 24 * 60 * 60 * 1000;
 export async function syncEnvSubscriptions(subs: { url: string; name?: string }[]): Promise<void> {
   for (const sub of subs) {
     const store = useAppStore.getState();
+    if (store.sourcePresetsSuppressed) return;
     try {
       const existing = store.subscriptions.find((s) => s.url === sub.url);
       let result: SubscriptionSyncResult | undefined;
@@ -101,11 +104,11 @@ export async function syncEnvSubscriptions(subs: { url: string; name?: string }[
           store.markEnvSubsSeen([sub.url]);
           continue;
         }
-        result = await syncSourceSubscription(sub.url);
+        result = await syncSourceSubscription(sub.url, { preset: true });
       } else {
         // 已成功过且被用户删除的预置订阅：尊重用户选择，不再加回
         if (store.envSubsSeen.includes(sub.url)) continue;
-        result = await syncSourceSubscription(sub.url);
+        result = await syncSourceSubscription(sub.url, { preset: true });
       }
       // 预置订阅对用户是静默的，跳过/截断情况写入控制台供部署者排查（只记计数，不打印配置内容）
       if (result?.stats && result.stats.skipped > 0) {

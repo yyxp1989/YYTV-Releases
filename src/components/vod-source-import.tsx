@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
 import { ApiError, api } from '@/lib/client-api';
-import { planSourceImport, SOURCE_IMPORT_MAX_BYTES } from '@/lib/source-import';
+import { planLiveSourceImport, planSourceImport, SOURCE_IMPORT_MAX_BYTES } from '@/lib/source-import';
 import { normalizeSubscriptionUrl, normalizeUrl } from '@/lib/source-list';
 import { animeAdapter, newImportedSourceKey, sourceCheckFingerprint, sourceIdentity } from '@/lib/source-policy';
 import { hasMissingHMetadata, sourceCheckPassed } from '@/lib/source-check-quality';
@@ -86,11 +86,12 @@ function planReview(title: string, payload: SourceListPayload, url?: string, upd
   });
   const removed = payload.stats?.truncated ? 0 : owned.filter(row => !returned.has(sourceIdentity(row.url))).length;
   return { title, payload, url, updating, local, candidates, changed, retained: retained.length - changed.length, removed,
-    duplicates: payload.sources.length - candidates.length - retained.length + (payload.duplicates ?? 0), installed, excluded };
+    duplicates: payload.sources.length - candidates.length - retained.length + (payload.duplicates ?? 0) +
+      (payload.liveSourceFile && !url ? planLiveSourceImport(state, payload.liveSources).duplicates : 0), installed, excluded };
 }
 
 function reviewLocalList(name: string, payload: SourceListPayload) {
-  return planReview(name, { ...payload, name }, payload.vodCollections ? undefined : `local:${newImportedSourceKey('group')}`, false, true);
+  return planReview(name, { ...payload, name }, (payload.vodCollections || payload.liveSourceFile) ? undefined : `local:${newImportedSourceKey('group')}`, false, true);
 }
 
 export function useVodSourceImport() {
@@ -149,9 +150,10 @@ export function useVodSourceImport() {
     }
   };
 
-  const readFile = (file: File) => load(async signal => {
+  const readFile = (file: File, options?: { archive?: boolean }) => load(async signal => {
     if (file.size > SOURCE_IMPORT_MAX_BYTES) throw new Error('源 JSON 文件不能超过 2 MB');
     const payload = await api.parseSourceFile(await file.text(), signal);
+    if (options?.archive && (!payload.vodCollections || payload.liveSources.length)) throw new Error('点播源文件格式与数据源包不符');
     return reviewLocalList(payload.name || file.name.replace(/\.json$/i, ''), payload);
   });
 
@@ -269,6 +271,20 @@ export function useVodSourceImport() {
       return result ? [[row.key, result]] : [];
     }));
     state.recordSourceChecks(completed);
+    const importedTags = added.flatMap(source => {
+      const address = sourceIdentity(source.url);
+      const tags = payload.vodTags?.[address];
+      return tags ? [{ address, ...tags }] : [];
+    });
+    if (importedTags.length) state.saveVodSourceTags(
+      Object.fromEntries(importedTags.map(({ address, assignments, excluded }) => [address, Object.fromEntries([
+        ...excluded.map(tag => [tag, false]), ...assignments.map(tag => [tag, true]),
+      ])])),
+      importedTags.flatMap(tags => tags.names),
+      Object.fromEntries(importedTags.map(({ address, disabled }) => [address, Object.fromEntries(disabled.map(tag => [tag, false]))])),
+    );
+    const hOverrides = importedTags.flatMap(({ address, hCategories }) => hCategories ? [[address, hCategories] as const] : []);
+    if (hOverrides.length) state.applyHCategoryOverrides(Object.fromEntries(hOverrides));
     toast(updating ? `已更新订阅 · ${vodCount} 个点播源` : `已导入 ${vodCount} 个点播源${liveCount ? `、${liveCount} 个直播源` : ''}`, 'success');
     reset();
     return [...added, ...refreshed];
@@ -399,6 +415,21 @@ export function VodSourceImport({ state, onImported }: {
         </div>}
       </form>}
   </div>;
+}
+
+export function VodSourceFileReview({ state, onImported }: {
+  state: ReturnType<typeof useVodSourceImport>;
+  onImported: (sources: SourceConfig[]) => void;
+}) {
+  const { review } = state;
+  return <>
+    {state.loading && <p role="status" className="text-sm text-muted">正在读取点播源…</p>}
+    {state.error && <p role="alert" className="text-sm text-warning break-words">{state.error}</p>}
+    {review && <VodImportReview review={review} state={state} onConfirm={(selected, includeLive) => {
+      const added = state.commit(selected, includeLive);
+      if (added) onImported(added);
+    }} />}
+  </>;
 }
 
 function VodImportReview({ review, state, onConfirm }: {

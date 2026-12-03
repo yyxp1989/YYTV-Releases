@@ -111,18 +111,6 @@ export async function ensurePersistentStorage(): Promise<void> {
   } catch { /* 忽略 */ }
 }
 
-export async function hasCachedSegment(key: string): Promise<boolean> {
-  const store = cacheStore();
-  if (!store) return false;
-  try {
-    const cache = await store.open(VIDEO_CACHE_NAME);
-    const hit = await cache.match(key);
-    return !!hit;
-  } catch {
-    return false;
-  }
-}
-
 export interface CachedFragment {
   data: ArrayBuffer;
   /** 预取时记录的真实耗时（毫秒），供 loader 合成 hls.js stats */
@@ -290,10 +278,6 @@ export async function clearVideoCache(options: { strict?: boolean } = {}): Promi
       touchTimers.clear();
     } catch (error) { if (options.strict) throw error; }
   });
-}
-
-export async function deleteEpisodeCache(episodeKey: string): Promise<void> {
-  await deleteVideoCaches([episodeKey]).catch(() => {});
 }
 
 /** Delete only the selected films' episodes; retain metadata for any failed deletion. */
