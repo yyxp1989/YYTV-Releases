@@ -66,12 +66,15 @@ describe('hg 源映射', () => {
     const adultSource = { ...source, hg: { ...source.hg, channels: [
       { id: 'ai-duanju', label: 'AI成人短剧', kind: 'video' },
       { id: 'ai-manju', label: 'AI成人漫剧', kind: 'video' },
+      { id: '7', label: '影片', kind: 'video' },
     ] } };
     const item = { id: 12, title: '样例', channel_id: 'ai-manju', tags: ['奇幻'] };
     expect(hgItemsToSearchResults([item], adultSource)[0]).toMatchObject({ isAdult: true, typeName: 'AI成人漫剧' });
     expect(hgDetailToVideoDetail({ ...item, episodes: [{ ep_num: 1 }] }, adultSource)?.videoInfo)
       .toMatchObject({ isAdult: true, typeName: 'AI成人漫剧' });
     expect(hgItemsToSearchResults([{ id: 13, title: '原创样例' }], adultSource)[0]).toMatchObject({ isAdult: true, typeName: '短剧' });
+    expect(hgItemsToSearchResults([{ id: 14, title: '样例影片', channel_id: 7 }, { id: 15, title: '样例动漫', cate_name: '里番' }], adultSource)
+      .map(row => row.typeName)).toEqual(['影片', '里番']);
   });
 
   it('播放地址优先 main，并带出 CDN 鉴权头', () => {

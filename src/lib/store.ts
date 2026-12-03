@@ -7,11 +7,12 @@ import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks'
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
 import { clearLiveProbeResultsDb, loadLiveProbeResults, saveLiveProbeResults } from './db';
 import { PERSIST_KEY, createThrottledStorage } from './persist-storage';
-import { isFixedAdultSource, newImportedSourceKey, sourceCheckFingerprint, sourceIdentity, sourcePreferenceKey, withSourcePreference } from './source-policy';
+import { isFixedAdultSource, newImportedSourceKey, sourceCheckFingerprint, sourceIdentity, sourcePreferenceKey, sourceSupportsKind, withSourcePreference } from './source-policy';
 import { BUILT_IN_VOD_TAGS, DEFAULT_VOD_SOURCE_BINDINGS, manualVodTags, normalizeVodSourceBindings, vodTagOptions, withVodSourceBindings, type VodBindingTag, type VodCategoryUsageEdits, type VodSourceBindings, type VodSourceTagEdits, type VodSourceTagId, type VodSourceTags } from './vod-source-tags';
 import { validateSourceUrl } from './utils';
 import { DEFAULT_AUDIO_NORMALIZATION, normalizeAudioSettings, type AudioNormalizationSettings } from './audio-normalization';
-import { defaultAdultContentFilters, normalizeAdultContentFilters, restoreAdultContentFilters, type AdultContentFilters } from './adult-content-filters';
+import { ADULT_FILTER_PRESET_VERSION, defaultAdultContentFilters, normalizeAdultContentFilters, restoreAdultContentFilters, type AdultContentFilters } from './adult-content-filters';
+import type { AdultMediaSection } from './adult-catalog';
 
 /**
  * 全局设置（zustand + localStorage 持久化）。
@@ -226,6 +227,7 @@ interface AppState extends AppSettings {
   sourceHealth: Record<string, SourceHealthEntry>;
   sourceChecks: Record<string, SourceCheckRecord>;
   vodSourceTags: VodSourceTags;
+  applyHCategoryOverrides: (updates: Record<string, Record<string, AdultMediaSection | null>>) => void;
   vodSourceBindings: VodSourceBindings;
   setVodSourceBindings: (bindings: VodSourceBindings) => void;
   saveVodSourceTags: (
@@ -237,7 +239,7 @@ interface AppState extends AppSettings {
   /** 已出现过的 env 预置订阅 URL（持久化：用户删除后不再被自动加回） */
   envSubsSeen: string[];
   addCustomApi: (api: Omit<SourceConfig, 'key'> & { key?: string }) => void;
-  updateCustomApi: (key: string, patch: Partial<SourceCheckTarget & { isAdult?: boolean }>) => SourceConfig | undefined;
+  updateCustomApi: (key: string, patch: Partial<SourceCheckTarget>) => SourceConfig | undefined;
   /** 删除点播源；返回被删快照供撤销，key 不存在时返回 null */
   removeCustomApi: (key: string) => RemovedSourceSnapshot | null;
   removeCustomApis: (keys: string[]) => number;
@@ -374,11 +376,9 @@ export const useAppStore = create<AppState>()(
       addCustomApi: (api) => {
         const list = get().customAPIs;
         const entry: SourceConfig = { ...api, key: api.key || newImportedSourceKey() };
-        // 成人内容过滤开启时，成人源默认不勾选（用户可在关闭过滤后手动勾选）
-        const selectable = !(entry.isAdult && get().yellowFilter && !get().adultPageEnabled);
         set({
           customAPIs: [...list, entry],
-          selectedKeys: selectable ? [...get().selectedKeys, entry.key] : get().selectedKeys,
+          selectedKeys: [...get().selectedKeys, entry.key],
         });
       },
 
@@ -397,11 +397,10 @@ export const useAppStore = create<AppState>()(
           const before = sourcePreferenceKey(previous.url), after = sourcePreferenceKey(updated.url);
           if (typeof preferences[before] === 'boolean' && typeof preferences[after] !== 'boolean') preferences[after] = preferences[before];
         }
-        const drop = isFixedAdultSource(updated) && state.yellowFilter && !state.adultPageEnabled;
         set({
           customAPIs: state.customAPIs.map(source => source.key === key ? updated : source),
           sourcePreferences: preferences,
-          selectedKeys: state.selectedKeys.flatMap(selected => selected !== key ? [selected] : drop ? [] : [updated.key]),
+          selectedKeys: state.selectedKeys.map(selected => selected === key ? updated.key : selected),
         });
         return updated;
       },
@@ -451,9 +450,6 @@ export const useAppStore = create<AppState>()(
           set({ selectedKeys: cur.filter((k) => k !== key) });
           return;
         }
-        // 成人内容过滤开启时不允许勾选成人源
-        const src = [...get().customAPIs, ...get().envSources].find((a) => a.key === key);
-        if (src?.isAdult && get().yellowFilter && !get().adultPageEnabled) return;
         set({ selectedKeys: [...cur, key] });
       },
 
@@ -468,15 +464,10 @@ export const useAppStore = create<AppState>()(
         // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回
         const seen = new Set(get().envKeysSeen);
         const freshKeys = list.map((s) => s.key).filter((k) => !seen.has(k));
-        // 成人内容过滤开启时，成人预置源不自动勾选
-        const toSelect = freshKeys.filter((k) => {
-          const src = list.find((s) => s.key === k);
-          return !src?.isAdult || !get().yellowFilter || get().adultPageEnabled;
-        });
         set({
           envSources: list,
           envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...get().selectedKeys, ...toSelect],
+          selectedKeys: [...get().selectedKeys, ...freshKeys],
         });
       },
 
@@ -565,7 +556,7 @@ export const useAppStore = create<AppState>()(
           if (!key) { do { key = newImportedSourceKey(prefix); } while (occupied.has(key)); occupied.add(key); }
           const { enabled, ...config } = source;
           incoming.push({ ...config, key, ...(old ? { preferred: old.preferred } : {}) });
-          if (!(source.isAdult && state.yellowFilter && !state.adultPageEnabled) && (old ? state.selectedKeys.includes(old.key) : enabled !== false)) toSelect.push(key);
+          if (old ? state.selectedKeys.includes(old.key) : enabled !== false) toSelect.push(key);
         }
         const changed = prevOwned.length !== incoming.length || incoming.some(source => {
           const old = previous.get(sourceIdentity(source.url));
@@ -600,7 +591,7 @@ export const useAppStore = create<AppState>()(
           if (excluded.has(identity) || occupiedUrls.has(identity) || occupiedKeys.has(entry.key)) continue;
           const key = existing?.key ?? entry.key;
           restored.push(existing ? { ...entry, key, preferred: existing.preferred } : entry);
-          if (!(entry.isAdult && state.yellowFilter && !state.adultPageEnabled) && (existing ? state.selectedKeys.includes(key) : wasSelected)) selected.push(key);
+          if (existing ? state.selectedKeys.includes(key) : wasSelected) selected.push(key);
           const fingerprint = sourceCheckFingerprint(entry);
           if (checks[key]?.fingerprint !== fingerprint && check?.fingerprint === fingerprint) checks[key] = check;
         }
@@ -792,7 +783,7 @@ export const useAppStore = create<AppState>()(
       saveVodSourceTags: (updates, newNames, usage = {}) => {
         const state = get();
         const current = state.vodSourceTags;
-        const options = vodTagOptions([...current.names, ...newNames]);
+        const options = vodTagOptions(current.names, newNames);
         const allowed = new Set(options.map(tag => tag.id));
         const assignments = { ...current.assignments };
         const additionalAssignments = { ...current.additionalAssignments };
@@ -836,10 +827,27 @@ export const useAppStore = create<AppState>()(
           else delete disabledCategories[url];
         }
         set({ vodSourceTags: {
+          ...current,
           names: options.slice(BUILT_IN_VOD_TAGS.length).map(tag => tag.name), assignments, additionalAssignments,
-          ...(Object.keys(excludedAssignments).length > 0 && { excludedAssignments }),
-          ...(Object.keys(disabledCategories).length > 0 && { disabledCategories }),
+          excludedAssignments: Object.keys(excludedAssignments).length ? excludedAssignments : undefined,
+          disabledCategories: Object.keys(disabledCategories).length ? disabledCategories : undefined,
         } });
+      },
+
+      applyHCategoryOverrides: updates => {
+        const state = get();
+        const hCategoryOverrides = { ...state.vodSourceTags.hCategoryOverrides };
+        for (const [address, edits] of Object.entries(updates)) {
+          const row = { ...hCategoryOverrides[address] };
+          for (const [id, section] of Object.entries(edits)) {
+            if (!/^\d{1,16}$/.test(id)) continue;
+            if (section === 'movie' || section === 'anime') row[id] = section;
+            else delete row[id];
+          }
+          if (Object.keys(row).length) hCategoryOverrides[address] = row;
+          else delete hCategoryOverrides[address];
+        }
+        set({ vodSourceTags: { ...state.vodSourceTags, hCategoryOverrides } });
       },
 
       recordSourceChecks: (results) => {
@@ -854,6 +862,8 @@ export const useAppStore = create<AppState>()(
                 ? current.categories : mergeCategoryEvidence(prior?.categories, current.categories),
               categoryEvidence: current.categories?.length && current.categoryEvidence === 'catalog' ? 'catalog' : prior?.categoryEvidence ?? current.categoryEvidence,
               catalogSamples: current.catalogSamples ?? prior?.catalogSamples,
+              hMetadata: current.hMetadata ?? prior?.hMetadata,
+              catalogFingerprint: current.catalogFingerprint ?? prior?.catalogFingerprint,
             }
             : prior;
           return entry?.fingerprint === fingerprint ? [[source.key, entry] as const] : [];
@@ -979,21 +989,6 @@ export const useAppStore = create<AppState>()(
         // DEFAULT_RECOMMEND_SOURCE / DEFAULT_IMAGE_MODE 默认值不再覆盖该用户的选择
         const touched = 'recommendSource' in patch;
         const imageTouched = 'imageProxyMode' in patch;
-        // 打开成人内容过滤时，同步取消勾选所有成人源，避免两者并存
-        if (patch.yellowFilter === true && !(patch.adultPageEnabled ?? get().adultPageEnabled)) {
-          const adultKeys = new Set(
-            [...get().customAPIs, ...get().envSources]
-              .filter((s) => s.isAdult)
-              .map((s) => s.key)
-          );
-          set({
-            ...patch,
-            ...(touched ? { recommendSourceTouched: true } : null),
-            ...(imageTouched ? { imageProxyModeTouched: true } : null),
-            selectedKeys: get().selectedKeys.filter((k) => !adultKeys.has(k)),
-          });
-          return;
-        }
         set({
           ...patch,
           ...(touched ? { recommendSourceTouched: true } : null),
@@ -1101,7 +1096,7 @@ export const useAppStore = create<AppState>()(
         envSubsSeen: s.envSubsSeen,
         yellowFilter: s.yellowFilter,
         adultPageEnabled: s.adultPageEnabled,
-        adultContentFilters: { ...s.adultContentFilters, presetApplied: true },
+        adultContentFilters: { ...s.adultContentFilters, presetApplied: true, presetVersion: ADULT_FILTER_PRESET_VERSION },
         adFilter: s.adFilter,
         audioNormalization: s.audioNormalization,
         doubanEnabled: s.doubanEnabled,
@@ -1147,7 +1142,7 @@ export async function hydrateLiveProbeResults(): Promise<void> {
 }
 
 type VodSourceState = Pick<AppState, 'customAPIs' | 'envSources'> &
-  Partial<Pick<AppState, 'sourcePreferences' | 'sourceChecks' | 'vodSourceTags' | 'vodSourceBindings' | 'yellowFilter' | 'adultPageEnabled'>>;
+  Partial<Pick<AppState, 'sourcePreferences' | 'sourceChecks' | 'vodSourceTags' | 'vodSourceBindings' | 'adultPageEnabled'>>;
 export type VodSourceSelectionState = VodSourceState &
   Pick<AppState, 'selectedKeys' | 'subscriptions'> & Partial<Pick<AppState, 'sourceHealth'>>;
 
@@ -1166,11 +1161,22 @@ export function resolveSource(
     ? withVodSourceBindings(source, store.vodSourceBindings, store.vodSourceTags, store.sourceChecks?.[key]) : source;
 }
 
+export function vodSourceAvailability(
+  store: VodSourceSelectionState, source: SourceConfig, selected = store.selectedKeys.includes(source.key),
+) {
+  if (!selected) return 'source-off';
+  if (isInDisabledSubscription(store, source.key)) return 'group-off';
+  if (store.sourceHealth && isSourceDisabled({ sourceHealth: store.sourceHealth }, source.key)) return 'cooling';
+  if (!validateSourceUrl(source.url)) return 'invalid';
+  if ([undefined, 'movie', 'tv', 'anime'].some(kind => sourceSupportsKind(source, kind))) return 'available';
+  if (!sourceSupportsKind(source, 'adult')) return 'no-category';
+  return store.adultPageEnabled === false ? 'h-off' : 'available';
+}
+
 export function selectedVodSources(store: VodSourceSelectionState): SourceConfig[] {
   return [...new Set(store.selectedKeys)].flatMap(key => {
-    if (isInDisabledSubscription(store, key) || (store.sourceHealth && isSourceDisabled({ sourceHealth: store.sourceHealth }, key))) return [];
     const source = resolveSource(store, key);
-    return source && validateSourceUrl(source.url) && !(store.yellowFilter && source.isAdult && !store.adultPageEnabled) ? [source] : [];
+    return source && vodSourceAvailability(store, source, true) === 'available' ? [source] : [];
   });
 }
 

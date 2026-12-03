@@ -1,4 +1,6 @@
 import type { HgSourceMeta } from './hg-source';
+import type { VodCollectionMembership } from './vod-collection-format';
+import type { AdultMediaSection } from './adult-catalog';
 
 // 采集站（Apple CMS 资源站）描述
 export interface SourceConfig {
@@ -18,7 +20,10 @@ export interface SourceConfig {
   vodGroup?: string;
   /** Client-side classification projected into this request. */
   vodKinds?: ('movie' | 'tv' | 'anime')[];
+  disabledVodKinds?: ('movie' | 'tv' | 'anime')[];
+  disabledVodClassIds?: string[];
   adultCatalog?: VodAdultCatalog;
+  hCatalogs?: Partial<Record<AdultMediaSection, VodAdultCatalog>>;
   adultOnly?: boolean;
   hasAdultCatalog?: boolean;
   /** Whether this source has categories enabled for unscoped searches. */
@@ -34,6 +39,8 @@ export interface SearchResultItem {
   name: string;
   pic?: string;
   typeName?: string;
+  typeId?: string;
+  hSection?: AdultMediaSection;
   year?: string;
   area?: string;
   remarks?: string;
@@ -47,9 +54,26 @@ export interface SearchResultItem {
   sourceUrl?: string;
   isAdult?: boolean;
   hgMetadata?: HgVideoMetadata;
+  cmsMetadata?: CmsCatalogMetadata;
+  playbackFingerprint?: string;
 }
 
 export interface HgTagGroup { name: string; tags: string[] }
+
+export interface CmsCatalogMetadata {
+  tags?: string[];
+  alternateTitle?: string;
+  alternateCover?: string;
+  director?: string;
+  productionCompany?: string;
+  releaseDate?: string;
+  updatedDate?: string;
+  language?: string;
+  duration?: string;
+  score?: number;
+  scoreVotes?: number;
+  views?: number;
+}
 
 export interface HgVideoMetadata {
   tags: string[];
@@ -70,6 +94,7 @@ export interface VideoInfo {
   cover?: string;
   desc?: string;
   typeName?: string;
+  typeId?: string;
   year?: string;
   area?: string;
   director?: string;
@@ -81,6 +106,7 @@ export interface VideoInfo {
   sourceName: string;
   sourceUrl?: string;
   hgMetadata?: HgVideoMetadata;
+  cmsMetadata?: CmsCatalogMetadata;
 }
 
 export interface VideoDetail {
@@ -102,13 +128,14 @@ export interface PlaybackProbe {
   error?: string;
 }
 
-export type SourceCheckTarget = Pick<SourceConfig, 'url' | 'detail' | 'name' | 'scope' | 'hg'>;
+export type SourceCheckTarget = Pick<SourceConfig, 'url' | 'detail' | 'name' | 'scope' | 'hg' | 'isAdult'>;
 export type SourceCheckStatus = 'playable' | 'no-sample' | 'media-unavailable' | 'unreachable' | 'restricted' | 'invalid' | 'inconclusive';
 
 export interface VodSourceCategory {
   name: string;
   typeId?: string;
   kind?: 'movie' | 'tv' | 'anime' | 'adult';
+  hSection?: AdultMediaSection;
 }
 
 export interface VodAdultCatalog {
@@ -123,6 +150,12 @@ export interface VodCatalogSample {
   adult?: boolean;
 }
 
+export interface HSourceMetadataCheck {
+  samples: number;
+  incomplete: number;
+  missing: { synopsis: number; date: number; duration: number };
+}
+
 export interface SourceCheckResult {
   status: SourceCheckStatus;
   ms: number;
@@ -130,6 +163,8 @@ export interface SourceCheckResult {
   sampleTitle?: string;
   catalogSamples?: VodCatalogSample[];
   height?: number;
+  hMetadata?: HSourceMetadataCheck;
+  catalogFingerprint?: string;
   error?: string;
   categories?: VodSourceCategory[];
   categoryEvidence?: 'catalog' | 'sample';
@@ -342,6 +377,7 @@ export interface SourceListPayload {
   name?: string;
   sources: (Omit<SourceConfig, 'key'> & { enabled?: boolean })[];
   liveSources: Omit<LiveSourceConfig, 'key'>[];
+  vodCollections?: VodCollectionMembership[];
   /** 解析统计（格式、跳过与截断），老数据可能缺失 */
   stats?: SubscriptionParseStats;
   duplicates?: number;

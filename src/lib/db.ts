@@ -62,6 +62,7 @@ export interface CacheVideoIdentity {
   title: string;
   year?: string;
   pic?: string;
+  isAdult?: boolean;
 }
 
 export interface SegmentMetaEntry {

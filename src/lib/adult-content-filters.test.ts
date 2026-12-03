@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { adultContentMatcher, normalizeAdultContentFilters, restoreAdultContentFilters } from './adult-content-filters';
+import { adultItemTags, adultSectionOf } from './adult-catalog';
 import type { SearchResultItem } from './types';
 
 const item: SearchResultItem = { sourceKey: 'hg', sourceName: '样例源', vodId: '1', name: '样例电影', desc: '一个关于星际探索的故事',
@@ -21,14 +22,29 @@ it('清洗旧资料、空项和重复项', () => {
     .toEqual({ keywords: ['YY', '样例'], tags: ['奇幻'] });
 });
 
-it('默认屏蔽母子和父女标签，保留自定义配置和保存后的取消勾选', () => {
-  const defaults = { keywords: [], tags: ['母子', '父女'] };
+it('H 影片、动漫和短剧均可按 CMS 题材匹配', () => {
+  const cms = { ...item, typeName: '影片', hgMetadata: undefined, cmsMetadata: { tags: ['冒险', 'ＡＢＣ'] } };
+  expect(adultSectionOf(cms)).toBe('movie');
+  expect(adultSectionOf({ ...cms, typeName: '其他', cmsMetadata: { tags: ['动画'] } })).toBe('anime');
+  expect(adultSectionOf({ ...cms, typeName: '短剧', totalEpisodes: 1 })).toBe('short');
+  expect(adultItemTags({ ...cms, typeName: '短剧' })).toEqual(['冒险', 'ＡＢＣ']);
+  expect(adultContentMatcher({ keywords: [], tags: ['abc'] })(cms)).toBe(true);
+  expect(adultContentMatcher({ keywords: ['险'], tags: [] })(cms)).toBe(true);
+});
+
+it('新增全 H 默认标签并保留旧的自定义配置和新版取消勾选', () => {
+  const defaults = { keywords: [], tags: ['母子', '父女', '轮乱', '乱伦'] };
   expect(restoreAdultContentFilters(undefined)).toEqual(defaults);
   expect(restoreAdultContentFilters({ keywords: [], tags: [] })).toEqual(defaults);
-  expect(restoreAdultContentFilters({ keywords: [], tags: ['奇幻'] })).toEqual({ keywords: [], tags: ['奇幻'] });
-  expect(restoreAdultContentFilters({ keywords: [], tags: [], presetApplied: true })).toEqual({ keywords: [], tags: [] });
+  expect(restoreAdultContentFilters({ keywords: [], tags: ['奇幻'] })).toEqual({ keywords: [], tags: ['轮乱', '乱伦', '奇幻'] });
+  expect(restoreAdultContentFilters({ keywords: [], tags: [], presetApplied: true })).toEqual({ keywords: [], tags: ['轮乱', '乱伦'] });
+  expect(restoreAdultContentFilters({ keywords: [], tags: [], presetVersion: 2 })).toEqual({ keywords: [], tags: [] });
   const blocks = adultContentMatcher(defaults);
   expect(blocks({ ...item, hgMetadata: { tags: ['校园', '父女'] } })).toBe(true);
   expect(blocks({ ...item, hgMetadata: { tags: ['母子'] } })).toBe(true);
+  for (const typeName of ['短剧', '影片', '动漫']) {
+    expect(blocks({ ...item, typeName, cmsMetadata: { tags: ['轮乱'] } })).toBe(true);
+    expect(blocks({ ...item, typeName, hgMetadata: { tags: ['乱伦'] } })).toBe(true);
+  }
   expect(blocks({ ...item, name: '母子重逢', hgMetadata: { tags: ['家庭'] } })).toBe(false);
 });

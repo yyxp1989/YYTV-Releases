@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/client-api';
+import { sourceCheckPassed } from '@/lib/source-check-quality';
 import { sourceCheckFingerprint } from '@/lib/source-policy';
 import type { SourceCheckRecord, SourceCheckResult, SourceCheckTarget } from '@/lib/types';
 
@@ -41,8 +42,8 @@ export function useSourceProbe() {
         setChecking(new Set(running));
         let result: SourceCheckResult;
         try {
-          const { name, url, detail, scope, hg } = source;
-          result = await api.testSource({ name, url, detail, scope, hg }, signal);
+          const { name, url, detail, scope, hg, isAdult } = source;
+          result = await api.testSource({ name, url, detail, scope, hg, isAdult }, signal);
         } catch {
           result = { status: 'inconclusive', ms: 0, error: '检测请求未完成，可重试' };
         }
@@ -51,7 +52,7 @@ export function useSourceProbe() {
         setChecking(new Set(running));
         record(source, { ...result, checkedAt: Date.now(), fingerprint: sourceCheckFingerprint({ ...source, hg: result.hg ?? source.hg }) });
         summary.done++;
-        if (result.status === 'playable') summary.passed++;
+        if (sourceCheckPassed(result)) summary.passed++;
         setProgress({ ...summary });
       }
     };

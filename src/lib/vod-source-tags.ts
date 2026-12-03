@@ -1,6 +1,8 @@
 import { isAnimeOnlySource, isFixedAdultSource, sourceCheckFingerprint, sourceIdentity, type SourceMediaKind } from './source-policy';
-import { adultVodCatalog } from './vod-source-categories';
+import { adultVodCatalog, isEthicsCategory, reclassifyEthicsCategories } from './vod-source-categories';
 import type { SourceCheckRecord, SourceConfig, VodSourceCategory } from './types';
+import { assignHCatalogs } from './adult-source-policy';
+import type { AdultMediaSection } from './adult-catalog';
 
 type BuiltInTag = NonNullable<VodSourceCategory['kind']>;
 export type VodSourceTagId = BuiltInTag | `custom:${string}`;
@@ -13,6 +15,7 @@ export interface VodSourceTags {
   additionalAssignments?: Record<string, VodSourceTagId[]>;
   excludedAssignments?: Record<string, VodSourceTagId[]>;
   disabledCategories?: Record<string, VodBindingTag[]>;
+  hCategoryOverrides?: Record<string, Record<string, AdultMediaSection>>;
 }
 
 export type VodBindingTag = Exclude<VodSourceFilter, 'all'>;
@@ -27,22 +30,27 @@ export const NO_MATCHING_VOD_SOURCES = '没有符合分类绑定的已启用点�
 
 export const BUILT_IN_VOD_TAGS: ReadonlyArray<{ id: BuiltInTag; name: string }> = [
   { id: 'movie', name: '电影' }, { id: 'tv', name: '剧集' },
-  { id: 'anime', name: '动漫' }, { id: 'adult', name: '成人' },
+  { id: 'anime', name: '动漫' }, { id: 'adult', name: 'H' },
 ];
-const reserved = new Set([...BUILT_IN_VOD_TAGS.map(tag => tag.name), '全部', '待分类', '自动分类']);
+const reserved = new Set(['电影', '剧集', '动漫', '成人', '全部', '待分类', '自动分类']);
 export const MAX_VOD_TAG_LENGTH = 40;
 
 export function normalizeVodTagName(value: string) {
   return value.normalize('NFKC').trim().replace(/\s+/g, ' ');
 }
 
-export function vodTagOptions(names: string[]): VodSourceTag[] {
+export function vodTagDisplayName({ id, name }: { id: VodBindingTag; name: string }): string {
+  return id === 'custom:h' ? `${name}（自定义）` : name;
+}
+
+export function vodTagOptions(names: string[], additions: string[] = []): VodSourceTag[] {
   const seen = new Set<string>();
-  const custom = (Array.isArray(names) ? names : []).flatMap((value): VodSourceTag[] => {
+  const newNames = additions.filter(name => typeof name === 'string' && normalizeVodTagName(name).toLowerCase() !== 'h');
+  const custom = [...(Array.isArray(names) ? names : []), ...newNames].flatMap((value): VodSourceTag[] => {
     if (typeof value !== 'string') return [];
     const name = normalizeVodTagName(value);
     const key = name.toLowerCase();
-    if (!name || name.length > MAX_VOD_TAG_LENGTH || reserved.has(name) || seen.has(key)) return [];
+    if (!name || name.length > MAX_VOD_TAG_LENGTH || reserved.has(key) || seen.has(key)) return [];
     seen.add(key);
     return [{ id: `custom:${key}`, name }];
   });
@@ -55,7 +63,14 @@ export function manualVodTags(state: VodSourceTags, address: string): VodSourceT
 }
 
 export function matchingSourceCheck(source: SourceConfig, check?: SourceCheckRecord) {
-  return check?.fingerprint === sourceCheckFingerprint(source) ? check : undefined;
+  if (check?.fingerprint !== sourceCheckFingerprint(source)) return;
+  if (isFixedAdultSource(source) || !check.categories?.some(row => row.kind === 'adult' && isEthicsCategory(row.name))) return check;
+  return {
+    ...check,
+    categories: reclassifyEthicsCategories(check.categories),
+    catalogSamples: check.catalogSamples?.map(sample => sample.adult && sample.category && isEthicsCategory(sample.category)
+      ? { ...sample, adult: undefined } : sample),
+  };
 }
 
 export function sourceVodTags(source: SourceConfig, check?: SourceCheckRecord, tags?: VodSourceTags): ReadonlySet<Exclude<VodSourceFilter, 'all'>> {
@@ -98,14 +113,27 @@ export function withVodSourceBindings(
   const enabledCategories = new Set([...categories].filter(category => isVodCategoryEnabled(tags, address, category)));
   const vodKinds = VOD_BINDING_TYPES.flatMap(({ id }) => bindings[id].some(category => enabledCategories.has(category)) ? [id] : []);
   const report = matchingSourceCheck(source, check);
-  const evidence = report?.categories;
+  const overrides = tags.hCategoryOverrides?.[address];
+  const evidence = report?.categories?.map(row => row.typeId && overrides?.[row.typeId] && !isEthicsCategory(row.name)
+    ? { ...row, kind: 'adult' as const } : row);
   const adultCatalog = adultVodCatalog(evidence);
+  const disabledVodKinds = VOD_BINDING_TYPES.flatMap(({ id }) => !isVodCategoryEnabled(tags, address, id) ? [id] : []);
+  const disabledClassIds = new Set<string>();
+  const availableClassIds = new Set<string>();
+  for (const category of evidence ?? []) {
+    if (!category.typeId || !category.kind || category.kind === 'adult') continue;
+    (disabledVodKinds.includes(category.kind) ? disabledClassIds : availableClassIds).add(category.typeId);
+  }
+  const disabledVodClassIds = [...disabledClassIds].filter(id => !availableClassIds.has(id)).sort();
   const adultOnly = isFixedAdultSource(source) || Boolean(report?.categoryEvidence === 'catalog' &&
     evidence?.length && evidence.every(category => category.kind === 'adult'));
   return {
     ...source, vodKinds, adultOnly,
     hasAdultCatalog: enabledCategories.has('adult'),
     hasGeneralCatalog: [...enabledCategories].some(category => category !== 'adult'),
+    disabledVodKinds: disabledVodKinds.length ? disabledVodKinds : undefined,
+    disabledVodClassIds: disabledVodClassIds.length ? disabledVodClassIds : undefined,
     adultCatalog: adultCatalog.ids.length || adultCatalog.names.length ? adultCatalog : undefined,
+    hCatalogs: enabledCategories.has('adult') && evidence?.length ? assignHCatalogs(evidence, adultOnly, overrides) : undefined,
   };
 }

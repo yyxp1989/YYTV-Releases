@@ -45,6 +45,28 @@ describe('parseSearchList', () => {
     expect(items[0].name).toBe('');
   });
 
+  it('从 H 片库的列表和详情保留有效题材、制作公司、日期、时长和片源评分', () => {
+    const data = { list: [{
+      vod_id: 42, vod_name: '星空', vod_pic_thumb: '/art/thumb.jpg', type_name: '影片', vod_content: '<p>片目简介</p>',
+      vod_class: ' 科幻，冒险 ', vod_tag: ['科幻', '<i>旅程</i>', '暂无'], vod_year: 2026,
+      vod_sub: '星空之外', vod_pubdate: '2026-12-02', vod_time: '2026-12-03 11:00:00',
+      vod_lang: '普通话', vod_duration: '92', vod_score: '8.2', vod_score_num: 10, vod_hits: 1200,
+      vod_company: '暂无', production_companies: [{ name: '<b>星光影业</b>' }, '星光影业', { name: '蓝湾工作室' }],
+      vod_play_url: '正片$https://cdn.example.com/test.m3u8',
+    }] };
+    const hSource = { ...source, isAdult: true };
+    const expected = { tags: ['科幻', '冒险', '旅程'], alternateTitle: '星空之外', alternateCover: 'https://api.example.com/art/thumb.jpg',
+      productionCompany: '星光影业、蓝湾工作室', releaseDate: '2026-12-02', updatedDate: '2026-12-03', language: '普通话',
+      duration: '92 分钟', score: 8.2, scoreVotes: 10, views: 1200 };
+    expect(parseSearchList(data, hSource)[0]).toMatchObject({ desc: '片目简介', year: '2026', cmsMetadata: expected });
+    expect(parseDetail(data, hSource).videoInfo.cmsMetadata).toMatchObject(expected);
+    expect(parseSearchList(data, source)[0].cmsMetadata).toBeUndefined();
+    const empty = { list: [{ vod_year: '0', vod_pubdate: '2026-02-30', vod_duration: '00:00', vod_score: '0', vod_hits: 0 }] };
+    expect(parseDetail(empty, hSource).videoInfo).toMatchObject({ year: undefined, cmsMetadata: {
+      productionCompany: undefined, releaseDate: undefined, duration: undefined, score: undefined, views: undefined,
+    } });
+  });
+
   it('拒绝无效响应；list 缺失或 null 视为空结果', () => {
     expect(() => parseSearchList(null, source)).toThrow();
     expect(() => parseSearchList({ list: 'nope' }, source)).toThrow();
@@ -154,14 +176,17 @@ describe('parseDetailPageHtml', () => {
 
 describe('成人内容过滤', () => {
   it('识别敏感分类', () => {
-    expect(isAdultContent('伦理片')).toBe(true);
+    expect(isAdultContent('伦理片')).toBe(false);
+    expect(isAdultContent('成人 伦理')).toBe(false);
+    expect(isAdultContent('成人倫理')).toBe(false);
+    expect(isAdultContent('AV 伦理片')).toBe(true);
     expect(isAdultContent('福利片')).toBe(true);
     expect(isAdultContent('科幻片')).toBe(false);
     expect(isAdultContent(undefined)).toBe(false);
   });
 
   it('filterAdultResults 按开关过滤', () => {
-    const items = [{ typeName: '伦理片' }, { typeName: '剧情片' }];
+    const items = [{ typeName: '福利视频' }, { typeName: '剧情片' }];
     expect(filterAdultResults(items, true)).toEqual([{ typeName: '剧情片' }]);
     expect(filterAdultResults(items, false)).toHaveLength(2);
   });

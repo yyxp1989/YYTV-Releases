@@ -32,12 +32,12 @@ function metaFromSource(source: SourceConfig): HgMeta {
 }
 
 function classifyVideo(item: HgVideo, source: SourceConfig, tags: string[]) {
-  const channelId = typeof item.channel_id === 'string' ? item.channel_id : '';
+  const channelId = typeof item.channel_id === 'string' || typeof item.channel_id === 'number' ? String(item.channel_id) : '';
   const channelLabel = source.hg?.channels?.find(channel => channel.id === channelId)?.label;
   const category = typeof item.cate_name === 'string' ? item.cate_name : undefined;
   const labels = [channelLabel, category, ...tags].filter((tag): tag is string => typeof tag === 'string' && !!tag.trim());
   const adult = source.isAdult === true || source.adultOnly === true || isAdultHgCatalog(source.hg) || labels.some(isExplicitAdultCategory);
-  const typeName = labels.find(tag => /短剧|短劇|漫剧|漫劇|动画|動畫|动漫|動漫|电影|電影/i.test(tag)) ||
+  const typeName = labels.find(tag => /短剧|短劇|漫剧|漫劇|动画|動畫|动漫|動漫|里番|裏番|电影|電影|影片|\b(?:anime|animation|films?|movies?)\b/i.test(tag)) ||
     (isAdultHgCatalog(source.hg) ? '短剧' : labels[0]);
   return { typeName: typeName?.trim().slice(0, 24), isAdult: adult };
 }

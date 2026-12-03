@@ -25,6 +25,26 @@ describe('video cache film grouping', () => {
     const result = groupVideoCache([meta('s:1:0', 10, { video: { sourceKey: 's', vodId: '1', title: '影片', year: undefined, pic: undefined } })], [history('s', '1', '影片', '2026')]);
     expect(result[0]).toMatchObject({ year: '2026', pic: 'cover' });
   });
+  it('separates H and ordinary cache entries even when title and year match', () => {
+    const first = { title: '同名片目', year: '2026' };
+    const result = groupVideoCache([
+      meta('a:1:0', 90, { video: { ...first, sourceKey: 'a', vodId: '1', isAdult: true } }),
+      meta('a:1:1', 80, { video: { ...first, sourceKey: 'a', vodId: '1' } }),
+      meta('b:3:0', 40, { video: { ...first, sourceKey: 'b', vodId: '3', isAdult: false } }),
+    ], []);
+    expect(result).toHaveLength(2);
+    expect(result.find(group => group.isAdult)).toMatchObject({ bytes: 170, episodeKeys: ['a:1:0', 'a:1:1'] });
+    expect(result.find(group => !group.isAdult)).toMatchObject({ bytes: 40, episodeKeys: ['b:3:0'] });
+  });
+  it('recovers legacy H source entries while preserving normal history and flagging unproven entries', () => {
+    const sources = new Map([['h-only', 'adult'], ['mixed', 'mixed'], ['films', 'film']] as const);
+    const result = groupVideoCache([
+      meta('h-only:1:0'), meta('mixed:1:0'), meta('mixed:2:0'), meta('films:1:0'), meta('removed:1:0'),
+    ], [history('mixed', '2', '普通作品')], sources);
+    expect(result.filter(group => group.isAdult).flatMap(group => group.episodeKeys).sort()).toEqual(['h-only:1:0', 'mixed:1:0']);
+    expect(result.find(group => group.title === '普通作品')).toMatchObject({ isAdult: false, unclassified: false });
+    expect(result.find(group => group.episodeKeys.includes('removed:1:0'))).toMatchObject({ unclassified: true });
+  });
   it('keeps unlabelled legacy films separate and sorts by recent use', () => {
     const result = groupVideoCache([meta('s:1:0', 100, { lastAccess: 10 }), meta('s:2:0', 200, { lastAccess: 20 })], []);
     expect(result).toHaveLength(2); expect(result[0].bytes).toBe(200); expect(result[1].bytes).toBe(100);

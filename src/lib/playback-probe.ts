@@ -1,11 +1,44 @@
 import { mp4Metadata, mp4MetadataOffset } from './mp4-metadata';
 import { fetchUpstreamWithMeta } from './fetch-utils';
 import { cmsRequestHeaders } from './cms-parser';
-import { parseBestHeight, parseMediaPlaylist } from './quality-probe';
+import { inferHeightFromBitrate } from './quality';
+import { parseMediaPlaylist } from './quality-probe';
 import { decryptAes128CbcPrefix, looksLikeMp4, parseMp4VideoResolution, parseTsVideoResolution } from './codec-parse';
 import type { PlaybackProbe } from './types';
 
 const PREFIX_BYTES = 96 * 1024;
+
+interface PlaybackProbeOptions {
+  fallbackVariant?: boolean;
+  mediaHeaders?: Record<string, string>;
+}
+
+interface Variant {
+  url: string;
+  bandwidth: number;
+  height?: number;
+}
+
+function playlistVariants(text: string, base: string): Variant[] {
+  const variants = new Map<string, Variant>();
+  let pending: Omit<Variant, 'url'> | undefined;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('#EXT-X-STREAM-INF:')) {
+      const bandwidth = Number(line.match(/(?:[:,])BANDWIDTH=(\d+)/)?.[1] ?? 0);
+      const size = line.match(/RESOLUTION=(\d+)x(\d+)/i);
+      pending = { bandwidth, height: size ? Math.min(Number(size[1]), Number(size[2])) : inferHeightFromBitrate(bandwidth) };
+    } else if (pending && line && !line.startsWith('#')) {
+      if (URL.canParse(line, base)) {
+        const url = new URL(line, base).href;
+        const previous = variants.get(url);
+        if (!previous || previous.bandwidth < pending.bandwidth) variants.set(url, { url, ...pending });
+      }
+      pending = undefined;
+    }
+  }
+  return [...variants.values()].sort((a, b) => b.bandwidth - a.bandwidth);
+}
 
 async function prefix(response: Response, limit: number): Promise<Uint8Array> {
   if (!response.body) throw new Error('空响应');
@@ -26,24 +59,36 @@ async function prefix(response: Response, limit: number): Promise<Uint8Array> {
   return bytes;
 }
 
-/** 与实际本地代理使用同一 UA、不伪造资源站 Referer；每一跳校验公网地址。 */
-export async function probePlayback(url: string, signal?: AbortSignal, requireDuration = false): Promise<PlaybackProbe> {
+/** 与实际本地代理使用同一 UA，每一跳校验公网地址。 */
+export async function probePlayback(url: string, signal?: AbortSignal, requireDuration = false, options: PlaybackProbeOptions = {}): Promise<PlaybackProbe> {
   const started = Date.now();
   const deadline = AbortSignal.timeout(6500);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const request = async (target: string, bytes?: number) => {
-    const result = await fetchUpstreamWithMeta(target, {
-      signal: combined, timeoutMs: 6000,
-      headers: { 'User-Agent': cmsRequestHeaders()['User-Agent'], Accept: '*/*', ...(bytes ? { Range: `bytes=0-${bytes - 1}` } : {}) },
-    });
-    if (!result.res.ok) { await result.res.body?.cancel(); throw new Error(`HTTP ${result.res.status}`); }
-    return result;
-  };
   try {
-    let current = url;
-    let height: number | undefined;
-    let bandwidth: number | undefined;
-    for (let depth = 0; depth < 5; depth++) {
+    const origin = new URL(url).origin;
+    const mediaHeaders = new Headers(options.mediaHeaders);
+    // 私有 CDN 头只跟随所属媒体源站，清单引用和跳转不能把它传给其他站点。
+    const headersForUrl = [...mediaHeaders].length ? (target: string, headers: Headers) => {
+      if (new URL(target).origin === origin) for (const [key, value] of mediaHeaders) {
+        if (!headers.has(key) && !/^(?:host|cookie|origin|referer|range|connection|transfer-encoding|content-length|proxy-|sec-)/i.test(key)) headers.set(key, value);
+      }
+      return headers;
+    } : undefined;
+    let mayTryFallback = options.fallbackVariant === true;
+    const inspect = async (current: string, depth: number, variant?: Variant, attemptSignal = combined): Promise<PlaybackProbe> => {
+      attemptSignal.throwIfAborted();
+      if (depth >= 5) throw new Error('播放列表嵌套过深');
+      const fetchMedia = (target: string, range?: string) => fetchUpstreamWithMeta(target, {
+        signal: attemptSignal, timeoutMs: 6000, headersForUrl,
+        headers: { 'User-Agent': cmsRequestHeaders()['User-Agent'], Accept: '*/*', ...(range && { Range: range }) },
+      });
+      const request = async (target: string, bytes?: number) => {
+        const result = await fetchMedia(target, bytes ? `bytes=0-${bytes - 1}` : undefined);
+        if (!result.res.ok) { await result.res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${result.res.status}`); }
+        return result;
+      };
+      let height = variant?.height;
+      let bandwidth = variant?.bandwidth || undefined;
       const response = await request(current);
       const raw = await prefix(response.res, 256 * 1024);
       if (looksLikeMp4(raw)) {
@@ -51,7 +96,7 @@ export async function probePlayback(url: string, signal?: AbortSignal, requireDu
         if (requireDuration && !metadata.duration) {
           // Non-fast-start MP4 keeps moov at the end. A bounded suffix range is enough for usual episode files.
           const offset = mp4MetadataOffset(raw), limit = offset ? 262144 : 1048576;
-          const tail = await fetchUpstreamWithMeta(response.finalUrl, { signal: combined, timeoutMs: 6000, headers: { 'User-Agent': cmsRequestHeaders()['User-Agent'], Accept: '*/*', Range: offset ? `bytes=${offset}-${offset + limit - 1}` : 'bytes=-1048576' } });
+          const tail = await fetchMedia(response.finalUrl, offset ? `bytes=${offset}-${offset + limit - 1}` : 'bytes=-1048576');
           if (tail.res.status === 206) metadata = { ...metadata, ...mp4Metadata(await prefix(tail.res, limit)) };
           else await tail.res.body?.cancel();
         }
@@ -60,18 +105,19 @@ export async function probePlayback(url: string, signal?: AbortSignal, requireDu
       }
       const text = new TextDecoder().decode(raw).replace(/^\uFEFF/, '').trim();
       if (!text.startsWith('#EXTM3U')) throw new Error('播放地址未返回有效 HLS 视频');
-      height = parseBestHeight(text) ?? height;
       if (text.includes('#EXT-X-STREAM-INF')) {
-        const variants: { url: string; bandwidth: number }[] = [];
-        let pending = 0;
-        for (const line of text.split(/\r?\n/).map((line) => line.trim())) {
-          if (line.startsWith('#EXT-X-STREAM-INF')) pending = Number(line.match(/BANDWIDTH=(\d+)/)?.[1] || 1);
-          else if (pending && line && !line.startsWith('#')) { variants.push({ url: new URL(line, response.finalUrl).href, bandwidth: pending }); pending = 0; }
+        const [primary, fallback] = playlistVariants(text, response.finalUrl);
+        if (!primary) throw new Error('没有可播放的清晰度档位');
+        if (!fallback || !mayTryFallback) return inspect(primary.url, depth + 1, primary, attemptSignal);
+        // 整个探测最多追加一个档位，给备用档位留出请求时间。
+        mayTryFallback = false;
+        const primarySignal = AbortSignal.any([attemptSignal, AbortSignal.timeout(2800)]);
+        try { return await inspect(primary.url, depth + 1, primary, primarySignal); }
+        catch (error) {
+          attemptSignal.throwIfAborted();
+          if (error instanceof Error && error.message === 'HTTP 429') throw error;
+          return inspect(fallback.url, depth + 1, fallback, attemptSignal);
         }
-        const variant = variants.sort((a, b) => b.bandwidth - a.bandwidth)[0];
-        if (!variant) throw new Error('没有可播放的清晰度档位');
-        current = variant.url; bandwidth = variant.bandwidth;
-        continue;
       }
       const media = parseMediaPlaylist(text);
       if (!media.firstSegment) throw new Error('播放列表没有视频分片');
@@ -104,9 +150,11 @@ export async function probePlayback(url: string, signal?: AbortSignal, requireDu
       if (!looksLikeMp4(bytes) && !(ts >= 0 && bytes[ts + 188] === 0x47) && !(bytes[0] === 0xff && (bytes[1] & 0xf0) === 0xf0)) throw new Error('分片不是可识别的视频数据');
       height = (looksLikeMp4(bytes) ? parseMp4VideoResolution(bytes)?.height : parseTsVideoResolution(bytes)?.height) ?? height;
       return { playable: true, height, latencyMs: Date.now() - started, kbps: bytes.length * 8 / elapsed, bandwidth, duration };
-    }
-    throw new Error('播放列表嵌套过深');
+    };
+    return await inspect(url, 0);
   } catch (error) {
-    return { playable: false, latencyMs: Date.now() - started, error: error instanceof Error ? error.message : '探测失败' };
+    const reason = combined.aborted ? combined.reason : error;
+    return { playable: false, latencyMs: Date.now() - started,
+      error: reason instanceof Error && reason.name === 'TimeoutError' ? '媒体请求超时' : reason instanceof Error ? reason.message : '探测失败' };
   }
 }

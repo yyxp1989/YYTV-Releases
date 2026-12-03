@@ -1,5 +1,5 @@
 import { detailAnimeSource } from '@/lib/anime-provider';
-import { animeAdapter, isAnimeOnlySource, sourceSupportsKind } from '@/lib/source-policy';
+import { animeAdapter, isAnimeOnlySource } from '@/lib/source-policy';
 import { isAdultContent } from '@/lib/cms-parser';
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
@@ -9,6 +9,8 @@ import { BlockedDetailAddress, resolveCmsDetail } from '@/lib/vod-detail';
 import { isAdultHgCatalog, isHgSource } from '@/lib/hg-source';
 import { hgDetail } from '@/lib/hg-edge';
 import { hgDetailToVideoDetail } from '@/lib/hg-mapping';
+import { isAdultSection } from '@/lib/adult-catalog';
+import { belongsToHSection, sourceSupportsHSection } from '@/lib/adult-source-policy';
 import type { SourceConfig, VideoDetail } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -50,14 +52,19 @@ export async function GET(req: Request) {
 
   const kind = url.searchParams.get('kind');
   const adult = kind === 'adult';
-  if ((adult && !sourceSupportsKind(source, 'adult')) || (!adult && (source.isAdult || source.adultOnly || isAdultHgCatalog(source.hg)))) {
+  const requestedSection = url.searchParams.get('hSection');
+  const hSection = adult && isAdultSection(requestedSection) ? requestedSection : undefined;
+  if (requestedSection !== null && !hSection) return NextResponse.json({ error: 'H 分类无效' }, { status: 400 });
+  if ((adult && !sourceSupportsHSection(source, hSection)) || (!adult && (source.isAdult || source.adultOnly || isAdultHgCatalog(source.hg)))) {
     return NextResponse.json({ error: '点播源不符合当前分类' }, { status: 403 });
   }
   if (isAnimeOnlySource(source) && kind !== 'anime' && !adult) return NextResponse.json({ error: '此点播源仅用于动漫' }, { status: 400 });
 
   try {
-    const inScope = (detail: VideoDetail) => Boolean(source.isAdult || source.adultOnly || detail.videoInfo.isAdult ||
-      isAdultContent(detail.videoInfo.typeName)) === adult;
+    const inScope = (detail: VideoDetail) => {
+      const isAdult = Boolean(source.isAdult || source.adultOnly || detail.videoInfo.isAdult || isAdultContent(detail.videoInfo.typeName));
+      return isAdult === adult && (!hSection || belongsToHSection({ ...detail.videoInfo, isAdult }, source, hSection));
+    };
     const outsideScope = () => NextResponse.json({ error: '片目不符合当前分类' }, { status: 403 });
     if (isHgSource(source)) {
       const verdict = await checkUpstreamAllowed(source.hg.origin);

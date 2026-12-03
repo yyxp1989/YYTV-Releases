@@ -1,3 +1,6 @@
+import { isAdultSection, hasAdultCatalogMetadata, type AdultSection } from '@/lib/adult-catalog';
+import { actorInCast, isSupplement } from '@/lib/actor-identity';
+import { belongsToHSection, hCategoryIds, sourceSupportsHSection } from '@/lib/adult-source-policy';
 import { searchAnimeSource } from '@/lib/anime-provider';
 import { setTimeout as delay } from 'node:timers/promises';
 import { animeAdapter, sourcesForKind } from '@/lib/source-policy';
@@ -21,6 +24,8 @@ interface SearchBody {
   includeBackups?: boolean;
   browsePage?: number;
   hgTag?: string;
+  hSection?: AdultSection;
+  castOnly?: boolean;
 }
 
 /** 搜索结果短缓存：同一关键词 + 同一组源在 TTL 内直接返回（播放页返回搜索页等场景） */
@@ -28,7 +33,7 @@ const SEARCH_CACHE_TTL = 60 * 1000;
 
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
 function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean, kind?: string): string {
-  const urls = JSON.stringify(sources.map(s => [s.key, s.url.replace(/\/+$/, ''), s.preferred === true, s.isAdult === true, s.adultOnly === true, s.adultCatalog, s.hg?.origin, s.hg?.version])
+  const urls = JSON.stringify(sources.map(s => [s.key, s.url.replace(/\/+$/, ''), s.preferred === true, s.isAdult === true, s.adultOnly === true, s.adultCatalog, s.hCatalogs, s.disabledVodKinds, s.disabledVodClassIds, s.hg?.origin, s.hg?.version])
     .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
   return `search:${kind || "general"}:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
 }
@@ -67,7 +72,7 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string, requestSignal: AbortSignal, browsePage?: number, hgTag?: string): Promise<SourceSearchOutcome> {
+async function searchSource(source: SourceConfig, wd: string, requestSignal: AbortSignal, browsePage?: number, hgTag?: string, hSection?: AdultSection, castOnly = false): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
@@ -104,23 +109,23 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
   });
 
   const base = source.url.replace(/\/+$/, '');
-  const fetchPage = async (page: number, timeoutMs = 8000, category?: string) => {
-    const api = cmsApiUrl(base, { ac: 'videolist', ...(wd && { wd }), ...(category && { t: category }), pg: String(page) });
-    const res = await fetchUpstream(api, {
-      timeoutMs,
-      headers: cmsRequestHeaders(),
-      signal,
-    });
-    if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
-    return res.json();
+  const fetchPage = async (page: number, timeoutMs = 8000, category?: string, keyword = wd) => {
+    const api = cmsApiUrl(base, { ac: 'videolist', ...(keyword && { wd: keyword }), ...(category && { t: category }), pg: String(page) });
+    const read = async () => {
+      signal.throwIfAborted();
+      const res = await fetchUpstream(api, { timeoutMs, headers: cmsRequestHeaders(), signal });
+      if (!res.ok) { await res.body?.cancel().catch(() => {}); throw new Error(`HTTP ${res.status}`); }
+      return res.json();
+    };
+    return hSection || browsePage ? withHostLimit(base, read) : read();
   };
 
-  const firstPage = async () => {
+  const firstPage = async (category?: string) => {
     for (let attempt = 0; ; attempt++) {
       try {
         signal.throwIfAborted();
         // Leave room for one retry inside the existing per-source deadline.
-        const first = await fetchPage(1, Math.min(4500, Math.max(1, expiresAt - Date.now())));
+        const first = await fetchPage(1, Math.min(4500, Math.max(1, expiresAt - Date.now())), category);
         const list = parseSearchList(first, source);
         if (attempt || list.length || expiresAt - Date.now() < 500) return { first, list };
       } catch (error) {
@@ -133,6 +138,20 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
     }
   };
 
+  const scoped = (items: SearchResultItem[]) => !hSection ? items : items.filter(item => belongsToHSection(item, source, hSection))
+    .map(item => hasAdultCatalogMetadata(hSection) ? { ...item, hSection } : item);
+
+  const readSearchPages = async (category?: string) => {
+    const { first, list } = await firstPage(category);
+    const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
+    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, SEARCH_MAX_PAGES);
+    const extraPages = await Promise.all(Array.from({ length: pageCount - 1 }, async (_, i) => {
+      try { return parseSearchList(await fetchPage(i + 2, 8000, category), source); }
+      catch { return []; }
+    }));
+    return scoped([...list, ...extraPages.flat()]);
+  };
+
   const run = async (): Promise<SourceSearchOutcome> => {
     if (isHgSource(source)) {
       const verdict = await checkUpstreamAllowed(source.hg.origin);
@@ -140,54 +159,53 @@ async function searchSource(source: SourceConfig, wd: string, requestSignal: Abo
       const list = browsePage ? await hgHome(source.hg.origin, { page: browsePage, tag: hgTag, size: 30, signal })
         : await hgSearch(source.hg.origin, wd, { size: 30, signal });
       const hasMore = browsePage ? (list.pagination?.pages === undefined ? list.items.length === 30 : browsePage < list.pagination.pages) : undefined;
-      return { sourceKey: source.key, ok: true, list: hgItemsToSearchResults(list.items, source), hasMore };
+      return { sourceKey: source.key, ok: true, list: scoped(hgItemsToSearchResults(list.items, source)), hasMore };
     }
     if (animeAdapter(source)) {
       const list = browsePage ? [] : await searchAnimeSource(source, wd, signal);
       return { sourceKey: source.key, ok: true, list: source.isAdult || source.adultOnly ? list.map(item => ({ ...item, isAdult: true })) : list,
         hasMore: browsePage ? false : undefined };
     }
-    if (browsePage) {
+    if (browsePage || hasAdultCatalogMetadata(hSection)) {
       const ids = Array.isArray(source.adultCatalog?.ids) ? [...new Set(source.adultCatalog.ids.filter(id => typeof id === 'string' && /^\d{1,16}$/.test(id)))] : [];
-      const categories = source.isAdult || source.adultOnly || !ids.length ? [undefined] : ids;
+      const sectionIds = hasAdultCatalogMetadata(hSection) ? hCategoryIds(source, hSection) : undefined;
+      const categories = sectionIds ? sectionIds.length ? sectionIds : [undefined]
+        : source.isAdult || source.adultOnly || !ids.length ? [undefined] : ids;
       const sourceCacheKey = searchCacheKey('', [source], false, 'adult');
-      const outcomes = await Promise.allSettled(categories.map(async id => {
-        const cacheKey = `adult-category:${sourceCacheKey}|${id ?? ''}|${browsePage}`;
+      const readCatalogPage = async (id: string | undefined, page: number) => {
+        const cacheKey = `adult-category:${sourceCacheKey}|${hSection ?? ''}|${id ?? ''}|${page}`;
         const cached = getCache<{ list: SearchResultItem[]; hasMore: boolean }>(cacheKey);
         if (cached) return cached;
-        return withHostLimit(base, async () => {
-          signal.throwIfAborted();
-          const payload = await fetchPage(browsePage, 8000, id);
-          const list = parseSearchList(payload, source);
-          const pageCount = parseInt(String(payload?.pagecount ?? ''), 10);
-          const page = { list, hasMore: Number.isFinite(pageCount) ? browsePage < pageCount : list.length > 0 };
-          if (!signal.aborted) setCache(cacheKey, page, SEARCH_CACHE_TTL);
-          return page;
+        const payload = await fetchPage(page, 8000, id, '');
+        const list = scoped(parseSearchList(payload, source));
+        const pageCount = parseInt(String(payload?.pagecount ?? ''), 10);
+        const result = { list, hasMore: Number.isFinite(pageCount) ? page < pageCount : list.length > 0 };
+        if (!signal.aborted) setCache(cacheKey, result, SEARCH_CACHE_TTL);
+        return result;
+      };
+      const outcomes = await Promise.allSettled(categories.map(async id => {
+        if (browsePage) return readCatalogPage(id, browsePage);
+        const rows = await readSearchPages(id).catch(error => {
+          if (castOnly && error instanceof Error && /^HTTP (?:400|422)$/.test(error.message)) return [];
+          throw error;
         });
+        if (!castOnly) return { list: rows, hasMore: false };
+        const credited = (item: SearchResultItem) => !!item.actor && actorInCast(wd, item.actor)
+          && !isSupplement(item.name, item.typeName, item.remarks);
+        const matches = rows.filter(credited);
+        if (matches.length) return { list: matches, hasMore: false };
+        // Some CMS endpoints only search titles. Reuse the class catalogue to confirm credited films.
+        const first = await readCatalogPage(id, 1);
+        const second = first.hasMore ? await readCatalogPage(id, 2).catch(() => undefined) : undefined;
+        return { list: [...first.list, ...(second?.list ?? [])].filter(credited), hasMore: false };
       }));
       const pages = outcomes.flatMap(page => page.status === 'fulfilled' ? [page.value] : []);
-      if (!pages.length) throw new Error('成人类目暂时无法读取');
+      if (!pages.length) throw new Error('H 类目暂时无法读取');
       const incomplete = pages.length < categories.length;
       return { sourceKey: source.key, ok: true, list: pages.flatMap(page => page.list), hasMore: incomplete || pages.some(page => page.hasMore),
-        error: incomplete ? '部分成人类目暂未响应' : undefined, timedOut: outcomes.some(page => page.status === 'rejected' && isTimeoutError(page.reason)) };
+        error: incomplete ? '部分 H 类目暂未响应' : undefined, timedOut: outcomes.some(page => page.status === 'rejected' && isTimeoutError(page.reason)) };
     }
-    const { first, list } = await firstPage();
-    // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
-    const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
-    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, SEARCH_MAX_PAGES);
-    if (pageCount > 1) {
-      const extraPages = await Promise.all(
-        Array.from({ length: pageCount - 1 }, (_, i) => i + 2).map(async (page) => {
-          try {
-            return parseSearchList(await fetchPage(page), source);
-          } catch {
-            return [];
-          }
-        })
-      );
-      list.push(...extraPages.flat());
-    }
-    return { sourceKey: source.key, ok: true, list };
+    return { sourceKey: source.key, ok: true, list: await readSearchPages() };
   };
 
   try {
@@ -251,7 +269,7 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, adult: b
 }
 
 /** 先查用户启用的优先源；手动换源和更新检查可明确要求检查全部。 */
-async function collectOutcomes(sources: SourceConfig[], wd: string, adult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void, browsePage?: number, hgTag?: string): Promise<SourceSearchOutcome[]> {
+async function collectOutcomes(sources: SourceConfig[], wd: string, adult: boolean, requestSignal: AbortSignal, includeBackups = false, onSource?: (outcome: SourceSearchOutcome) => void, browsePage?: number, hgTag?: string, hSection?: AdultSection, castOnly = false): Promise<SourceSearchOutcome[]> {
   const preferred = !includeBackups ? sources.filter(source => source.preferred === true) : [];
   const first = preferred.length ? preferred : sources, outcomes: SourceSearchOutcome[] = [];
   const run = async (batch: SourceConfig[]) => {
@@ -259,7 +277,7 @@ async function collectOutcomes(sources: SourceConfig[], wd: string, adult: boole
     const worker = async () => {
       while (!requestSignal.aborted && cursor < batch.length) {
         const source = batch[cursor++];
-        const outcome = await searchSource(source, wd, requestSignal, browsePage, hgTag);
+        const outcome = await searchSource(source, wd, requestSignal, browsePage, hgTag, hSection, castOnly);
         if (requestSignal.aborted) return;
         outcomes.push(outcome);
         onSource?.(outcome);
@@ -291,6 +309,8 @@ export async function POST(req: Request) {
   }
 
   const adult = body.kind === 'adult';
+  const hSection = adult && isAdultSection(body.hSection) ? body.hSection : undefined;
+  if (body.hSection !== undefined && !hSection) return NextResponse.json({ error: 'H 分类无效' }, { status: 400 });
   const hgTag = adult && typeof body.hgTag === 'string' ? body.hgTag.trim() : '';
   if (hgTag && (hgTag.length > 80 || /[/\\\p{Cc}]/u.test(hgTag) || /^\.{1,2}$/.test(hgTag))) {
     return NextResponse.json({ error: '片目标签无效' }, { status: 400 });
@@ -298,6 +318,10 @@ export async function POST(req: Request) {
   const browsePage = adult && typeof body.browsePage === 'number' && Number.isSafeInteger(body.browsePage)
     && body.browsePage > 0 ? body.browsePage : undefined;
   const wd = typeof body.wd === 'string' ? body.wd.trim() : '';
+  const castOnly = body.castOnly === true;
+  if (castOnly && (hSection !== 'movie' || browsePage || !wd)) {
+    return NextResponse.json({ error: '演员筛选仅用于 H 影片搜索' }, { status: 400 });
+  }
   if ((!wd && !browsePage) || wd.length > 100) {
     return NextResponse.json({ error: '搜索关键词无效' }, { status: 400 });
   }
@@ -306,10 +330,10 @@ export async function POST(req: Request) {
   }
   const kind = ['movie', 'tv', 'anime', 'adult'].includes(body.kind || '') ? body.kind : undefined;
   const sources = sourcesForKind(body.sources.filter(s => s && typeof s.url === 'string' && typeof s.key === 'string'), kind)
-    .filter(source => !hgTag || !browsePage || isHgSource(source));
+    .filter(source => (!hgTag || !browsePage || isHgSource(source)) && (!hSection || sourceSupportsHSection(source, hSection)));
 
   const includeBackups = !!browsePage || body.includeBackups === true;
-  const cacheKey = searchCacheKey(wd, sources, !adult, kind) + (browsePage ? `:page-${browsePage}:${JSON.stringify(hgTag)}` : '') + (includeBackups ? ':all' : ':preferred');
+  const cacheKey = searchCacheKey(wd, sources, !adult, kind) + (browsePage ? `:page-${browsePage}:${JSON.stringify(hgTag)}` : '') + (hSection ? `:h:${hSection}` : '') + (includeBackups ? ':all' : ':preferred') + (castOnly ? ':cast' : '');
   const cached = getCache<SearchResponse>(cacheKey);
   if (cached) {
     // 流式模式下缓存命中也要走 done 事件，客户端解析逻辑保持单一
@@ -324,9 +348,9 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await collectOutcomes(sources, wd, adult, req.signal, includeBackups, undefined, browsePage, hgTag);
-    if (browsePage && outcomes.length && outcomes.every(outcome => !outcome.ok)) {
-      return NextResponse.json({ error: '片库暂时无法加载，请重试' }, { status: 502 });
+    const outcomes = await collectOutcomes(sources, wd, adult, req.signal, includeBackups, undefined, browsePage, hgTag, hSection, castOnly);
+    if ((browsePage || castOnly) && outcomes.length && outcomes.every(outcome => !outcome.ok)) {
+      return NextResponse.json({ error: castOnly ? '演员影片暂时无法查询，请重试' : '片库暂时无法加载，请重试' }, { status: 502 });
     }
     const payload = aggregateOutcomes(outcomes, wd, adult);
     if (!req.signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);
@@ -352,7 +376,7 @@ export async function POST(req: Request) {
       const outcomes = await collectOutcomes(sources, wd, adult, signal, includeBackups, outcome => {
         const { list } = aggregateOutcomes([outcome], wd, adult);
         send({ type: 'source', ...outcome, list });
-      }, browsePage, hgTag);
+      }, browsePage, hgTag, hSection, castOnly);
 
       const payload = aggregateOutcomes(outcomes, wd, adult);
       if (!signal.aborted && payload.list.length && !payload.failures.length) setCache(cacheKey, payload, SEARCH_CACHE_TTL);

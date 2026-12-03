@@ -33,6 +33,14 @@
 .watch-workspace.has-sidebar { grid-template-columns: minmax(0,1fr) 330px; }
 .watch-viewing-area { position: relative; min-width: 0; min-height: 0; }
 .watch-video-frame { width: 100%; height: 100%; border-radius: 10px; overflow: hidden; background: black; }
+.player-brand-poster { position: absolute; inset: 0; display: grid; place-items: center; container-type: size; background: #000; pointer-events: none; }
+.player-brand-poster .brand-wordmark {
+  color: #f5f5f5;
+  font-size: clamp(26px, min(12cqw, 16cqh), 96px);
+  letter-spacing: -.04em;
+  /* Leave the centre clear for the buffering spinner shared by both players. */
+  transform: translateY(calc(-.5em - 24px));
+}
 .watch-player-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: rgb(var(--c-muted)); font-size: 16px; }
 .watch-source-status { position: absolute; bottom: 80px; left: 20px; right: 20px; width: fit-content; max-width: calc(100% - 40px); padding: 8px 12px; border-radius: 6px; background: #000c; font-size: 14px; pointer-events: none; }
 .watch-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #191919; border: 1px solid #ffffff10; border-radius: 10px; overflow: hidden; }

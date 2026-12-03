@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST } from './route';
+import { GET as readDetail } from '../detail/route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
 import type { SearchResponse, SearchStreamEvent, SourceConfig } from '@/lib/types';
 
@@ -351,6 +352,94 @@ it('reads adult category IDs on a mixed source and excludes its regular rows fro
   expect((await request({ wd: '验收条目', kind: 'movie' })).list.map(row => row.vodId)).toEqual(['1', '1']);
 });
 
+it('scopes H search, browsing and detail to the confirmed source categories', async () => {
+  const film = { ids: ['31'], names: ['日本无码'] };
+  const anime = { ids: ['32'], names: ['里番动漫'] };
+  const mixed = { key: 'h-mixed', name: '综合源', url: 'https://cms.example.com/h-mixed',
+    adultCatalog: { ids: ['31', '32'], names: [...film.names, ...anime.names] }, hCatalogs: { movie: film, anime } };
+  const movieOnly = { key: 'h-film', name: '影片源', url: 'https://cms.example.com/h-film',
+    adultCatalog: film, hCatalogs: { movie: film } };
+  const hg = { key: 'h-huangguo', name: '黄果短剧', url: 'https://hg.example.com/package.json', hg: {
+    id: 'com.hghubx.huangguo', origin: 'https://hg.example.com', name: '黄果短剧', version: '1', apiVersion: '1',
+    channels: [{ id: 'manju', label: 'AI成人漫剧', kind: 'video' }],
+  } };
+  const rows = [
+    { vod_id: 1, vod_name: '验收样本甲', type_id: 31, type_name: '日本无码' },
+    { vod_id: 2, vod_name: '验收样本乙', type_id: 32, type_name: '里番动漫',
+      vod_play_from: 'fixture', vod_play_url: '第1集$https://media.example.com/h-split.m3u8' },
+    { vod_id: 3, vod_name: '验收样本丙', type_id: 33, type_name: '日本无码' },
+  ];
+  const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'hg.example.com') return Response.json({ status: 1, data: { items: [
+      { id: 4, title: '验收短剧', channel_id: 'manju' },
+      { id: 5, title: '越界的影片', cate_name: '影片' },
+    ], pagination: { pages: 1 } } });
+    const id = url.searchParams.get('ids');
+    return new Response(cmsList(id ? rows.filter(row => String(row.vod_id) === id) : rows));
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+  const sources = [mixed, movieOnly, hg];
+  const request = (body: Record<string, unknown>) => POST(makeRequest({ sources, kind: 'adult', ...body })).then(result => result.json() as Promise<SearchResponse>);
+  expect((await request({ wd: '验收样本', hSection: 'anime' })).list).toMatchObject([{ vodId: '2', hSection: 'anime' }]);
+  const calls = () => fetchSpy.mock.calls.map(([input]) => new URL(String(input)));
+  expect(calls().map(url => [url.pathname, url.searchParams.get('wd'), url.searchParams.get('t')])).toEqual([['/h-mixed', '验收样本', '32']]);
+
+  fetchSpy.mockClear();
+  expect((await request({ wd: '', hSection: 'movie', browsePage: 1 })).list).toMatchObject([
+    { vodId: '1', hSection: 'movie' }, { vodId: '1', hSection: 'movie' },
+  ]);
+  expect(calls().map(url => url.searchParams.get('t'))).toEqual(['31', '31']);
+
+  fetchSpy.mockClear();
+  expect((await request({ wd: '', hSection: 'short', browsePage: 1 })).list).toMatchObject([{ vodId: '4', name: '验收短剧' }]);
+  expect(calls().map(url => url.hostname)).toEqual(['hg.example.com']);
+
+  fetchSpy.mockClear();
+  const detail = (hSection: 'movie' | 'anime') => {
+    const url = new URL('https://local.test/api/detail');
+    url.search = new URLSearchParams({ kind: 'adult', hSection, id: '2', source: JSON.stringify(mixed) }).toString();
+    return readDetail(new Request(url, { headers: { cookie: `${SESSION_COOKIE}=${signSession().token}` } }));
+  };
+  expect((await detail('anime')).status).toBe(200);
+  expect((await detail('movie')).status).toBe(403);
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+});
+
+it('finds H films from exact actor credits, with a bounded catalogue fallback for title-only sources', async () => {
+  const film = { ids: ['81'], names: ['成人影片'] };
+  const anime = { ids: ['82'], names: ['里番动漫'] };
+  const source = { key: 'h-cast', name: '演员测试源', url: 'https://cms.example.com/h-cast',
+    adultCatalog: { ids: ['81', '82'], names: [...film.names, ...anime.names] }, hCatalogs: { movie: film, anime } };
+  const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.searchParams.has('wd')) return new Response(cmsList([
+      { vod_id: 1, vod_name: '林月', type_id: 81, type_name: '成人影片', vod_actor: '李星' },
+    ]));
+    if (url.searchParams.get('pg') === '1') return new Response(cmsList([
+      { vod_id: 2, vod_name: '晨光', type_id: 81, type_name: '成人影片', vod_actor: '主演：林月、李星' },
+      { vod_id: 3, vod_name: '旧路', type_id: 81, type_name: '成人影片', vod_actor: '林月明' },
+      { vod_id: 4, vod_name: '越界动漫', type_id: 82, type_name: '里番动漫', vod_actor: '林月' },
+    ], 4));
+    return new Response(cmsList([{ vod_id: 5, vod_name: '春野', type_id: 81, type_name: '成人影片', vod_actor: '李星 林月' }], 4));
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+  const body = { wd: '林月', kind: 'adult', hSection: 'movie', sources: [source] };
+  const titles = async (extra: Record<string, unknown>) => {
+    const result = await POST(makeRequest({ ...body, ...extra }));
+    return (await result.json() as SearchResponse).list.map(row => row.vodId).sort();
+  };
+  expect(await titles({})).toEqual(['1']);
+  fetchSpy.mockClear();
+  expect(await titles({ castOnly: true })).toEqual(['2', '5']);
+  expect(fetchSpy.mock.calls.map(([input]) => {
+    const url = new URL(String(input));
+    return [url.searchParams.get('t'), url.searchParams.get('pg'), url.searchParams.get('wd')];
+  })).toEqual([['81', '1', '林月'], ['81', '1', null], ['81', '2', null]]);
+  expect(await titles({})).toEqual(['1']);
+  expect((await POST(makeRequest({ ...body, hSection: 'anime', castOnly: true }))).status).toBe(400);
+});
+
 it('reports more browse pages until the final upstream page and allows retry on a total source failure', async () => {
   const source = { key: 'waterfall', name: '分页源', url: 'https://cms.example.com/waterfall', adultOnly: true };
   const request = (browsePage: number) => POST(makeRequest({ wd: '', kind: 'adult', browsePage, sources: [source] }));
@@ -403,4 +492,24 @@ it('includes sources after the first fifty in the streaming search', async () =>
   const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line) as SearchStreamEvent);
   expect(visited.size).toBe(51);
   expect(events.at(-1)).toMatchObject({ type: 'done', list: [expect.objectContaining({ sourceKey: 'coverage-50' })] });
+});
+
+it('respects a mixed source category switch in both homepage and scoped search without reusing the old cache', async () => {
+  const url = 'https://category-switch.example.com/api.php';
+  const source: SourceConfig = { key: 'mixed-switch', name: '综合源', url, vodKinds: ['movie', 'tv'] };
+  const fetch = vi.fn(async () => new Response(cmsList([
+    { vod_id: 1, vod_name: '片库样本电影', type_id: 11, type_name: '欧美' },
+    { vod_id: 2, vod_name: '片库样本剧集', type_id: 22, type_name: '电视剧' },
+    { vod_id: 3, vod_name: '片库样本电影二', type_name: '伦理片' },
+  ])));
+  vi.stubGlobal('fetch', fetch);
+  const query = async (options: object) => ((await (await POST(makeRequest({
+    wd: '片库样本', sources: [source], ...options,
+  }))).json()) as SearchResponse).list.map(row => row.vodId).sort();
+  expect(await query({})).toEqual(['1', '2', '3']);
+  const disabled = { ...source, vodKinds: ['tv'], disabledVodKinds: ['movie'], disabledVodClassIds: ['11'] };
+  expect(await query({ sources: [disabled] })).toEqual(['2']);
+  expect(await query({ sources: [disabled], kind: 'tv' })).toEqual(['2']);
+  expect(await query({ sources: [disabled], kind: 'movie' })).toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });

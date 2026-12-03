@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { lockBodyScroll } from '@/lib/body-scroll-lock';
-import type { AdultContentFilters } from '@/lib/adult-content-filters';
+import { defaultAdultContentFilters, type AdultContentFilters } from '@/lib/adult-content-filters';
 import type { HgTagGroup } from '@/lib/types';
 import { Icon } from './icon';
 import { useFocusTrap } from './use-focus-trap';
@@ -24,7 +24,7 @@ export function AdultFilterSettings({ filters, groups, discoveredTags, loadingTa
   useEffect(() => lockBodyScroll(), []);
 
   const listedTags = new Set(groups.flatMap(group => group.tags));
-  const unlisted = [...new Set([...discoveredTags, ...blockedTags])].filter(tag => !listedTags.has(tag));
+  const unlisted = [...new Set([...defaultAdultContentFilters().tags, ...discoveredTags, ...blockedTags])].filter(tag => !listedTags.has(tag));
   const tagGroups = unlisted.length ? [...groups, { name: '其他片目标签', tags: unlisted }] : groups;
   const search = tagQuery.trim().toLowerCase();
   const visibleGroups = tagGroups.map(group => ({ ...group, tags: group.tags.filter(tag => tag.toLowerCase().includes(search)) }))
@@ -35,7 +35,7 @@ export function AdultFilterSettings({ filters, groups, discoveredTags, loadingTa
     <section ref={panel} role="dialog" aria-modal="true" aria-labelledby="adult-filter-title" tabIndex={-1} className="cache-modal adult-filter-modal"
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
       <header className="cache-modal-header">
-        <div><h2 id="adult-filter-title">屏蔽设置</h2><p>仅应用于H 分页。命中任一关键词或标签时隐藏片目。</p></div>
+        <div><h2 id="adult-filter-title">屏蔽设置</h2><p>应用于 H 分页的短剧、影片和动漫。</p></div>
         <button type="button" aria-label="关闭屏蔽设置" onClick={onClose}><Icon name="close" /></button>
       </header>
       <form id="adult-filter-form" className="adult-filter-body" onSubmit={event => {

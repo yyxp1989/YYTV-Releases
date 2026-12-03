@@ -3,6 +3,7 @@ import { hgPayloadFromPackage } from './hg-source';
 import { checkLiveUrlAllowed, isValidProxyUrl } from './ssrf';
 import { SOURCE_IMPORT_MAX_BYTES } from './source-import';
 import type { SourceListPayload } from './types';
+import { readVodCollections } from './vod-collection-format';
 
 /** Bound both local uploads and remote subscription bodies, even without Content-Length. */
 export async function readSourceListText(input: { body: ReadableStream<Uint8Array> | null; headers: Headers }): Promise<string> {
@@ -26,8 +27,9 @@ export async function parseSourceListText(text: string, options: { sourceUrl?: s
   // hg.json（HGhub 插件包）不是源列表：解析 manifest 后作为单条 hg 源导入，code 不在此执行。
   const hg = hgPayloadFromPackage(text, options.sourceUrl);
   if (hg) return hg;
-  const parsed = parseSubscriptionPayload(parseSubscriptionJson(text));
-  const sources = parsed.sources.filter(source => isValidProxyUrl(source.url));
+  const data = parseSubscriptionJson(text);
+  const parsed = readVodCollections(data) ?? parseSubscriptionPayload(data);
+  const sources = parsed.sources.filter(source => isValidProxyUrl(source.url) && (!source.hg || isValidProxyUrl(source.hg.origin)));
   const checked = await Promise.all(parsed.liveSources.map(async source => {
     if (!(await checkLiveUrlAllowed(source.url)).ok) return null;
     return source.epg && !(await checkLiveUrlAllowed(source.epg)).ok ? { ...source, epg: undefined } : source;

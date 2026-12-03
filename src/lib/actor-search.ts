@@ -23,6 +23,10 @@ export function actorSourceConfigs(value: unknown): SourceConfig[] {
     return { key: source.key, name: source.name, url: source.url, preferred: source.preferred === true, isAdult: source.isAdult === true,
       scope: source.scope === 'anime' ? 'anime' as const : undefined,
       adultCatalog: source.adultCatalog, adultOnly: source.adultOnly === true, hasGeneralCatalog: source.hasGeneralCatalog === false ? false : undefined,
+      disabledVodKinds: Array.isArray(source.disabledVodKinds)
+        ? source.disabledVodKinds.filter(kind => kind === 'movie' || kind === 'tv' || kind === 'anime') : undefined,
+      disabledVodClassIds: Array.isArray(source.disabledVodClassIds)
+        ? source.disabledVodClassIds.filter(id => typeof id === 'string' && id.length <= 32).slice(0, 80) : undefined,
       vodKinds: Array.isArray(source.vodKinds) ? source.vodKinds.filter(kind => kind === 'movie' || kind === 'tv' || kind === 'anime') : undefined };
   });
 }

@@ -16,7 +16,7 @@ describe('local source import', () => {
     ], liveSources: [] });
     expect(result).toMatchObject({ vodCount: 3, duplicates: 2, liveCount: 0 });
     expect(result.patch.customAPIs[0]).toEqual(before.customAPIs[0]);
-    expect(result.patch.selectedKeys).toEqual([result.patch.customAPIs[1].key]);
+    expect(result.patch.selectedKeys).toEqual([result.patch.customAPIs[1].key, result.patch.customAPIs[3].key]);
     expect(result.patch).not.toHaveProperty('sourcePreferences'); expect(result.patch).not.toHaveProperty('history'); expect(result.patch).not.toHaveProperty('follows');
     expect(JSON.stringify(before)).toBe(snapshot);
     expect(planSourceImport({ ...before, ...result.patch }, { sources: result.patch.customAPIs, liveSources: [] }).vodCount).toBe(0);

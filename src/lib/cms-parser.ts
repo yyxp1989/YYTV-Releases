@@ -1,9 +1,11 @@
-import type { SearchResultItem, SourceConfig, VideoDetail } from './types';
+import { createHash } from 'node:crypto';
+import type { CmsCatalogMetadata, SearchResultItem, SourceConfig, VideoDetail, VodSourceCategory } from './types';
+import { uniqueAdultTags } from './adult-catalog';
 import { artworkUrl } from './artwork-url';
 import { actorInCast, isSupplement } from './actor-identity';
 import { plainSynopsis } from './synopsis';
-import { normalizeTitle } from './catalog';
-import { isExplicitAdultCategory, matchesAdultVodCatalog, mergeAdultVodCatalog, parseVodSourceCategories } from './vod-source-categories';
+import { catalogYear, normalizeTitle, titleIdentity } from './catalog';
+import { categoryKinds, isEthicsCategory, isExplicitAdultCategory, matchesAdultVodCatalog, mergeAdultVodCatalog, parseVodSourceCategories } from './vod-source-categories';
 
 export { normalizeTitle } from './catalog';
 
@@ -34,7 +36,7 @@ export function cmsApiUrl(base: string, params: Record<string, string>): string 
 /** 搜索响应 → 统一结果列表 */
 export function parseSearchList(
   data: unknown,
-  source: Pick<SourceConfig, 'key' | 'name' | 'url' | 'isAdult' | 'adultOnly' | 'adultCatalog'>
+  source: Pick<SourceConfig, 'key' | 'name' | 'url' | 'isAdult' | 'adultOnly' | 'adultCatalog' | 'disabledVodKinds' | 'disabledVodClassIds'>
 ): SearchResultItem[] {
   if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效');
   const { list, class: upstreamClasses } = data as { list?: unknown; class?: unknown };
@@ -44,24 +46,50 @@ export function parseSearchList(
   }
   const categories = parseVodSourceCategories(upstreamClasses);
   const adultCatalog = mergeAdultVodCatalog(categories, source.adultCatalog);
-  return (Array.isArray(list) ? list : []).map((item) => {
+  const disabled = source.disabledVodKinds;
+  const byId = new Map<string, NonNullable<(typeof categories)[number]['kind']>[]>();
+  if (Array.isArray(disabled) && disabled.length) {
+    for (const category of categories) {
+      if (category.typeId && category.kind) {
+        const kinds = byId.get(category.typeId) ?? [];
+        kinds.push(category.kind);
+        byId.set(category.typeId, kinds);
+      }
+    }
+  }
+  return (Array.isArray(list) ? list : []).flatMap((item) => {
     const vod = item as Record<string, unknown>;
-    return {
+    const typeName = typeof vod.type_name === 'string' ? vod.type_name : undefined;
+    const isAdult = matchesAdultVodCatalog(vod, adultCatalog) || source.isAdult || source.adultOnly || isAdultContent(typeName) || undefined;
+    if (!isAdult && Array.isArray(disabled) && disabled.length) {
+      const id = String(vod.type_id ?? '').trim();
+      const declared = byId.get(id);
+      if (declared ? declared.every(kind => kind !== 'adult' && disabled.includes(kind)) :
+        (Array.isArray(source.disabledVodClassIds) && source.disabledVodClassIds.includes(id))) return [];
+      if (!declared && typeName) {
+        const kinds = categoryKinds(typeName);
+        if (kinds.length && kinds.every(kind => kind !== 'adult' && disabled.includes(kind))) return [];
+      }
+    }
+    return [{
       sourceKey: source.key,
       sourceName: source.name,
       vodId: String(vod.vod_id ?? ''),
       name: String(vod.vod_name ?? ''),
       pic: artworkUrl(vod.vod_pic, source.url),
-      typeName: typeof vod.type_name === 'string' ? vod.type_name : undefined,
-      year: typeof vod.vod_year === 'string' ? vod.vod_year : undefined,
+      typeName,
+      year: isAdult ? cmsYear(vod.vod_year) : typeof vod.vod_year === 'string' ? vod.vod_year : undefined,
       area: typeof vod.vod_area === 'string' ? vod.vod_area : undefined,
       remarks: typeof vod.vod_remarks === 'string' ? vod.vod_remarks : undefined,
       desc: (plainSynopsis(vod.vod_content) || plainSynopsis(vod.vod_blurb))?.slice(0, 1000),
       actor: typeof vod.vod_actor === 'string' ? vod.vod_actor.slice(0, 20000) : undefined,
       ...episodeMetadata(vod),
       sourceUrl: source.url,
-      isAdult: matchesAdultVodCatalog(vod, adultCatalog) || source.isAdult || source.adultOnly || isAdultContent(typeof vod.type_name === 'string' ? vod.type_name : undefined) || undefined,
-    };
+      isAdult,
+      ...(isAdult && { typeId: String(vod.type_id ?? '').trim() || undefined }),
+      ...(isAdult && { cmsMetadata: cmsCatalogMetadata(vod, source.url) }),
+      ...(isAdult && typeof vod.vod_play_url === 'string' && { playbackFingerprint: cmsPlaybackFingerprint(vod.vod_play_url) }),
+    }];
   });
 }
 
@@ -74,9 +102,37 @@ export function extractEpisodesFromPlayUrl(playUrl: string): string[] {
   return extractEpisodeList(playUrl).map((ep) => ep.url);
 }
 
-export function extractEpisodeList(playUrl: string): { url: string; label: string }[] {
+function cmsPlaybackFingerprint(playUrl: string): string | undefined {
+  if (!playUrl || playUrl.length > 262144) return;
+  const groups = extractEpisodeGroups(playUrl).map(group => group.map(episode => episode.url));
+  if (groups.length) return createHash('sha256').update(JSON.stringify(groups)).digest('hex');
+}
+
+export function cmsCatalogFingerprint(rows: Record<string, unknown>[], total: unknown, categories: VodSourceCategory[]): string | undefined {
+  if (typeof total !== 'number' && !(typeof total === 'string' && /^\d+$/.test(total))) return;
+  const count = Number(total);
+  if (!Number.isSafeInteger(count) || count < rows.length || rows.length < 3 || !categories.length) return;
+  const ids = new Set<string>();
+  const playback = new Set<string>();
+  const samples: string[] = [];
+  for (const row of rows.slice(0, 40)) {
+    const id = String(row?.vod_id ?? '');
+    const title = typeof row?.vod_name === 'string' ? titleIdentity(row.vod_name) : '';
+    const urls = typeof row?.vod_play_url === 'string' ? cmsPlaybackFingerprint(row.vod_play_url) : undefined;
+    if (!/^[\w-]{1,128}$/.test(id) || !title || !urls || ids.has(id)) return;
+    const year = catalogYear(String(row.vod_year ?? ''));
+    ids.add(id);
+    playback.add(urls);
+    samples.push(JSON.stringify([id, title, year, urls]));
+  }
+  if (playback.size < 3) return;
+  const classes = categories.map(({ name, typeId, kind }) => JSON.stringify([name.normalize('NFKC').trim(), typeId, kind])).sort();
+  return createHash('sha256').update(JSON.stringify([count, samples.sort(), classes])).digest('hex');
+}
+
+function extractEpisodeGroups(playUrl: string): { url: string; label: string }[][] {
   if (!playUrl) return [];
-  const groups = playUrl
+  return playUrl
     .split('$$$')
     .map((group) =>
       group
@@ -88,6 +144,10 @@ export function extractEpisodeList(playUrl: string): { url: string; label: strin
         .filter(({ url }) => url.startsWith('http://') || url.startsWith('https://'))
     )
     .filter((eps) => eps.length > 0);
+}
+
+export function extractEpisodeList(playUrl: string): { url: string; label: string }[] {
+  const groups = extractEpisodeGroups(playUrl);
   if (groups.length === 0) return [];
   return groups.find((eps) => eps.some(({ url }) => url.includes('.m3u8'))) ?? groups[0];
 }
@@ -122,11 +182,12 @@ export function parseDetail(
     ...(labeled.length ? { episodeLabels: labeled.map((ep) => ep.label) } : {}),
     videoInfo: {
       ...(adult && { isAdult: true }),
+      ...(adult && { typeId: String(vod.type_id ?? '').trim() || undefined }),
       title: str(vod.vod_name),
       cover: artworkUrl(vod.vod_pic, source.url),
       desc: plainSynopsis(vod.vod_content) || plainSynopsis(vod.vod_blurb),
       typeName: str(vod.type_name),
-      year: str(vod.vod_year),
+      year: adult ? cmsYear(vod.vod_year) : str(vod.vod_year),
       area: str(vod.vod_area),
       director: str(vod.vod_director),
       actor: str(vod.vod_actor),
@@ -135,6 +196,7 @@ export function parseDetail(
       sourceKey: source.key,
       sourceName: source.name,
       sourceUrl: source.url,
+      ...(adult && { cmsMetadata: cmsCatalogMetadata(vod, source.url) }),
     },
   };
 }
@@ -142,6 +204,68 @@ export function parseDetail(
 function str(v: unknown): string | undefined {
   const s = typeof v === 'string' ? v.trim() : '';
   return s || undefined;
+}
+
+function cmsLabel(value: unknown, limit = 120): string | undefined {
+  const label = plainSynopsis(value)?.replace(/\s+/g, ' ').trim().slice(0, limit);
+  if (label && !/^(?:-+|0+(?:[.:]0+)*|暂无|未知|无|null|none|n\/a)$/i.test(label)) return label;
+}
+
+function cmsYear(value: unknown): string | undefined {
+  const year = typeof value === 'number' ? String(value) : str(value);
+  if (year && /^(?:19|20)\d{2}$/.test(year)) return year;
+}
+
+function cmsDate(value: unknown): string | undefined {
+  const parts = typeof value === 'string' ? value.trim().match(/^((?:19|20)\d{2})(?:[-/.]|年)(\d{1,2})(?:[-/.]|月)(\d{1,2})日?(?=$|[ T（(])/) : undefined;
+  if (!parts) return;
+  const date = `${parts[1]}-${parts[2].padStart(2, '0')}-${parts[3].padStart(2, '0')}`;
+  if (date === '1970-01-01') return;
+  const timestamp = Date.parse(`${date}T00:00:00Z`);
+  if (Number.isFinite(timestamp) && new Date(timestamp).toISOString().startsWith(date)) return date;
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  const n = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+  if (Number.isFinite(n) && n > 0 && n <= Number.MAX_SAFE_INTEGER) return n;
+}
+
+function cmsProductionCompany(vod: Record<string, unknown>): string | undefined {
+  for (const field of ['vod_production_company', 'vod_company', 'vod_studio', 'production_company',
+    'production_companies', 'productionCompany', 'productionCompanies', 'studio']) {
+    const value = vod[field];
+    if (!value) continue;
+    const entries = Array.isArray(value) ? value.slice(0, 8) : [value];
+    const names = uniqueAdultTags(entries.flatMap(entry =>
+      cmsLabel(entry && typeof entry === 'object' && 'name' in entry ? entry.name : entry, 80) ?? []));
+    if (names.length) return names.join('、');
+  }
+}
+
+function cmsCatalogMetadata(vod: Record<string, unknown>, sourceUrl: string): CmsCatalogMetadata {
+  const tags = uniqueAdultTags([vod.vod_class, vod.vod_tag].flatMap(value => {
+    const terms = Array.isArray(value) ? value.slice(0, 40) : [value];
+    return terms.flatMap(term => plainSynopsis(term)?.split(/[、，,|｜/／;；\n]+/).slice(0, 40)
+      .flatMap(part => cmsLabel(part, 40) ?? []) ?? []);
+  })).slice(0, 24);
+  const alternateTitle = cmsLabel(vod.vod_sub) ?? cmsLabel(vod.vod_en);
+  const title = str(vod.vod_name);
+  const duration = cmsLabel(typeof vod.vod_duration === 'number' ? String(vod.vod_duration) : vod.vod_duration, 32);
+  const score = positiveNumber(vod.vod_score);
+  return {
+    tags: tags.length ? tags : undefined,
+    alternateTitle: alternateTitle && alternateTitle !== title ? alternateTitle : undefined,
+    alternateCover: artworkUrl(vod.vod_pic_thumb, sourceUrl),
+    director: cmsLabel(vod.vod_director),
+    productionCompany: cmsProductionCompany(vod),
+    releaseDate: cmsDate(vod.vod_pubdate),
+    updatedDate: cmsDate(vod.vod_time),
+    language: cmsLabel(vod.vod_lang, 40),
+    duration: duration && /^\d{1,3}$/.test(duration) ? `${duration} 分钟` : duration,
+    score: score !== undefined && score <= 10 ? score : undefined,
+    scoreVotes: positiveNumber(vod.vod_score_num),
+    views: positiveNumber(vod.vod_hits),
+  };
 }
 
 function episodeMetadata(vod: Record<string, unknown>): { isEnd?: boolean; totalEpisodes?: number } {
@@ -197,7 +321,8 @@ const ADULT_KEYWORDS = [
 
 export function isAdultContent(typeName: string | undefined): boolean {
   if (!typeName) return false;
-  return isExplicitAdultCategory(typeName) || ADULT_KEYWORDS.some((k) => typeName.includes(k));
+  return typeName.split(/[、，,|｜/／;；]+/).some(part =>
+    isExplicitAdultCategory(part) || (!isEthicsCategory(part) && ADULT_KEYWORDS.some(keyword => part.includes(keyword))));
 }
 
 export function filterAdultResults<T extends { typeName?: string; isAdult?: boolean }>(items: T[], enabled: boolean): T[] {

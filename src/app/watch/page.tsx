@@ -25,6 +25,8 @@ import { Spinner } from '@/components/states';
 import { useAutoSource } from '@/components/use-auto-source';
 import { qualityLabel } from '@/lib/quality';
 import { buildCatalogUrl, buildWatchUrl } from '@/lib/utils';
+import { isAdultSection } from '@/lib/adult-catalog';
+import { belongsToHSection, sourceSupportsHSection } from '@/lib/adult-source-policy';
 import { adultReturnPath } from '@/lib/adult-navigation';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
@@ -51,7 +53,7 @@ import { historyKind, knownMediaKind } from '@/lib/history-catalog';
 import { ServerControl } from '@/components/server-control';
 import { useDesktopMedia } from '@/components/use-desktop-media';
 import { playbackFormat } from '@/lib/playback-format';
-import { isAnimeEpisodeReference, isAnimeOnlySource, sourceSupportsKind } from '@/lib/source-policy';
+import { isAnimeEpisodeReference, isAnimeOnlySource } from '@/lib/source-policy';
 import { RECOMMEND_CATEGORIES } from '@/lib/recommend-catalog';
 import { matchEpisode } from '@/lib/auto-playback';
 import { isHgEpisodeReference } from '@/lib/hg-episode-reference';
@@ -125,10 +127,12 @@ function WatchContent() {
 
   // 详情查询：无 id（纯直连链接分享）时跳过
   const initialKind = adult ? 'adult' : knownMediaKind(searchParams.get('kind'));
-  const allowedSource = source && (adult ? sourceSupportsKind(source, 'adult') : !source.isAdult && !source.adultOnly);
+  const rawHSection = searchParams.get('hSection');
+  const explicitHSection = adult && isAdultSection(rawHSection) ? rawHSection : undefined;
+  const allowedSource = source && (adult ? sourceSupportsHSection(source, explicitHSection) : !source.isAdult && !source.adultOnly);
   const detailQuery = useQuery({
-    queryKey: ['detail', sourceKey, vodId, source?.url, initialKind, source?.adultCatalog],
-    queryFn: ({ signal }) => api.detail(vodId, source!, signal, initialKind),
+    queryKey: ['detail', sourceKey, vodId, source?.url, initialKind, source?.adultCatalog, source?.hCatalogs, explicitHSection],
+    queryFn: ({ signal }) => api.detail(vodId, source!, signal, initialKind, false, explicitHSection),
     enabled: Boolean(allowedSource && vodId && allowed),
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -152,6 +156,9 @@ function WatchContent() {
   }, [episodes, indexParam, directUrl, adult, allowed, outsideCatalog, awaitingScope]);
 
   const playbackKind = adult ? 'adult' : knownMediaKind(videoKind);
+  const info = detailQuery.data?.videoInfo;
+  const hSection = explicitHSection ?? (adult && source && info ? (['anime', 'movie', 'short'] as const).find(section =>
+    sourceSupportsHSection(source, section) && belongsToHSection(info, source, section)) : undefined);
   const needsResolution = isAnimeEpisodeReference(currentReference);
   const resolutionKind = initialKind || (source && isAnimeOnlySource(source) ? 'anime' : undefined);
   const playbackQuery = useQuery({
@@ -186,6 +193,7 @@ function WatchContent() {
     manualOpen: switchOpen,
     title: videoTitle,
     kind: playbackKind,
+    hSection,
     year: searchParams.get('year') || detailQuery.data?.videoInfo.year,
     context: searchParams.get('context') || '',
     current: { sourceKey, vodId, name: videoTitle, sourceName: source?.name || '', sourceUrl: source?.url },
@@ -193,6 +201,7 @@ function WatchContent() {
     snapshot,
     onSwitch: (choice, context, position, duration) => {
       const sp = new URLSearchParams(searchParams.toString());
+      if (hSection) sp.set('hSection', hSection);
       sp.set('source', choice.source.key); sp.set('id', choice.item.vodId);
       sp.set('sourceUrl', choice.source.url); sp.set('detail', choice.source.detail || '');
       sp.set('index', String(choice.index)); sp.set('url', choice.url); sp.set('context', context);
@@ -218,7 +227,7 @@ function WatchContent() {
     }
     let reference = currentReference;
     if (!needsResolution && source && vodId) {
-      const detail = await api.detail(vodId, source, signal, playbackKind, true);
+      const detail = await api.detail(vodId, source, signal, playbackKind, true, explicitHSection);
       const index = matchEpisode({ index: currentIndex, label: currentEpisodeLabel || undefined, count: episodes.length || Number(searchParams.get('count')) || 1 }, detail);
       if (index === undefined) return undefined;
       reference = detail.episodes[index];
@@ -393,7 +402,7 @@ function WatchContent() {
   const pickEpisode = (index: number) => { goEpisode(index); closePlayerPanels(); };
   const episodeList = <PlayerEpisodeList count={episodes.length} current={currentIndex} labels={detailQuery.data?.episodeLabels} reversed={reversed} onReverse={() => setReversed(value => !value)} onPick={pickEpisode} loading={detailQuery.isLoading} error={detailQuery.isError} />;
   const sourcePanel = switchOpen && <SwitchSourceModal
-    kind={playbackKind} embedded={!!overlayTarget} currentTitle={videoTitle} currentSourceKey={sourceKey} currentVodId={vodId}
+    kind={playbackKind} hSection={hSection} embedded={!!overlayTarget} currentTitle={videoTitle} currentSourceKey={sourceKey} currentVodId={vodId}
     currentIndex={currentIndex} currentYear={searchParams.get('year') || detailQuery.data?.videoInfo.year}
     episodeLabel={searchParams.get('episode') || detailQuery.data?.episodeLabels?.[currentIndex]}
     episodeCount={Number(searchParams.get('count')) || episodes.length}
@@ -401,6 +410,8 @@ function WatchContent() {
       autoSource.cancel(); const saved = snapshot();
       const sp = new URLSearchParams(buildWatchUrl({ sourceKey: candidate.source.key, vodId: candidate.result.vodId, index, title: videoTitle, sourceUrl: candidate.source.url, detail: candidate.source.detail, kind: adult ? 'adult' : videoKind }).split('?')[1]);
       sp.set('auto', '0');
+      if (hSection) sp.set('hSection', hSection);
+      if (adult) sp.set('returnTo', returnPath);
       if (candidate.detail?.episodes[index]) sp.set('url', candidate.detail.episodes[index]);
       if (searchParams.get('context')) sp.set('context', searchParams.get('context')!);
       if (searchParams.get('year')) sp.set('year', searchParams.get('year')!);
@@ -438,7 +449,7 @@ function WatchContent() {
     return <div className="flex min-h-screen items-center justify-center px-4">
       <div className="text-center">
         <p className="mb-4 text-sm text-muted">{adult && !store.adultPageEnabled ? 'H 分页已关闭' : '点播源不符合当前分类'}</p>
-        <Link href={adult && store.adultPageEnabled ? returnPath : '/'} className="btn-primary">返回{adult && store.adultPageEnabled ? '成人' : '首页'}</Link>
+        <Link href={adult && store.adultPageEnabled ? returnPath : '/'} className="btn-primary">返回{adult && store.adultPageEnabled ? ' H' : '首页'}</Link>
       </div>
     </div>;
   }
@@ -509,7 +520,7 @@ function WatchContent() {
                   onPlayerApi={(api) => { playerApiRef.current = api; }}
                   onRecordSegment={handleRecordSegment}
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
-                  cacheIdentity={desktopMedia ? { sourceKey, vodId, title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, pic: detailQuery.data?.videoInfo.cover } : undefined}
+                  cacheIdentity={desktopMedia ? { sourceKey, vodId, title: videoTitle, year: searchParams.get('year') || detailQuery.data?.videoInfo.year, pic: detailQuery.data?.videoInfo.cover, isAdult: adult } : undefined}
                   nextUrl={desktopMedia && !hgReference && currentIndex + 1 < episodes.length && !isAnimeEpisodeReference(episodes[currentIndex + 1]) ? playbackUrl(episodes[currentIndex + 1]) : undefined}
                   nextEpisodeKey={desktopMedia && currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
                   getRestorePosition={getRestorePosition}
@@ -545,7 +556,7 @@ function WatchContent() {
 function BackButton({ kind, returnPath }: { kind: FollowKind | 'adult'; returnPath: string }) {
   const router = useRouter();
   const category = RECOMMEND_CATEGORIES.find((category) => category.id === kind);
-  const label = `返回${kind === 'adult' ? '成人' : category?.label || '首页'}`;
+  const label = `返回${kind === 'adult' ? ' H' : category?.label || '首页'}`;
   return (
     <button
       className="p-2 -ml-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"

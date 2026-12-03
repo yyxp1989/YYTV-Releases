@@ -1,19 +1,23 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
-import { skipToken, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { skipToken, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { aggregateResults, type AggregatedGroup } from '@/lib/catalog';
+import { adultItemTags, adultSectionOf, hasAdultCatalogMetadata, uniqueAdultPlaybacks, uniqueAdultTags, type AdultSection } from '@/lib/adult-catalog';
+import { ADULT_CATALOG_TTL_MS, adultCatalogOptions, adultViewRankOptions } from '@/lib/adult-catalog-queries';
+import { adultViewRankings } from '@/lib/adult-rankings';
 import { adultContentMatcher } from '@/lib/adult-content-filters';
 import { hasAdultBrowsePosition, restoreAdultBrowsePosition } from '@/lib/adult-navigation';
 import { api } from '@/lib/client-api';
-import { sourcesForKind } from '@/lib/source-policy';
+import { sourcesForHSection } from '@/lib/adult-source-policy';
 import { hgSourceHasRankings, isHgSource } from '@/lib/hg-source';
 import { HG_RANKINGS, isHgRankingKind, type HgRankingKind } from '@/lib/hg-rankings';
 import { useAppStore } from '@/lib/store';
-import type { SearchResponse, SearchResultItem, SourceConfig } from '@/lib/types';
+import type { SearchResponse, SearchResultItem } from '@/lib/types';
 import { DetailModal } from '@/components/detail-modal';
 import { AdultFilterSettings } from '@/components/adult-filter-settings';
+import { AdultMasonry } from '@/components/adult-masonry';
 import { Header } from '@/components/header';
 import { Icon } from '@/components/icon';
 import { InfiniteCatalogLoader } from '@/components/infinite-catalog-loader';
@@ -23,18 +27,13 @@ import { useVodSources } from '@/components/use-vod-sources';
 import { AggregatedCard } from '@/components/video-card';
 
 const SECTIONS = [
-  { id: 'all', label: '全部' }, { id: 'short', label: '短剧' },
+  { id: 'short', label: '短剧' },
   { id: 'movie', label: '影片' }, { id: 'anime', label: '动漫' },
 ] as const;
-type Section = (typeof SECTIONS)[number]['id'];
 type CatalogEntry = { group: AggregatedGroup; rank?: number; metricValue?: number };
-
-function sectionOf(row: SearchResultItem): Exclude<Section, 'all'> | undefined {
-  const type = row.typeName ?? '';
-  if (/里番|裏番|动漫|動漫|動畫|动画|番剧|番劇|漫剧|漫劇|anime|animation/i.test(type)) return 'anime';
-  if (/短剧|短劇|短片剧|微剧|微劇|微短剧|微短劇|mini[- ]?drama/i.test(type)) return 'short';
-  if (/电影|電影|影片|成人片|伦理|倫理|三级|三級|无码|無碼|有码|有碼|(?:^|[^a-z\d])(?:J?AV)(?=$|[^a-z\d])|\b(?:films?|movies?)\b/i.test(type) || row.totalEpisodes === 1) return 'movie';
-}
+type AdultRank = HgRankingKind | 'views';
+const DEFAULT_SHORT_RANK = 'recommend';
+const MEDIA_PRELOAD_DELAY_MS = 1500;
 
 export default function AdultPage() {
   return <Suspense><AdultRoute /></Suspense>;
@@ -44,39 +43,56 @@ function AdultRoute() {
   const enabled = useAppStore(state => state.adultPageEnabled);
   const params = useSearchParams();
   const router = useRouter();
-  const query = params.get('s')?.trim().slice(0, 100) || '';
-  const tag = query ? '' : params.get('tag')?.trim().slice(0, 80) || '';
+  const section = SECTIONS.find(item => item.id === params.get('section'))?.id ?? 'short';
+  const actor = section === 'movie' ? params.get('actor')?.trim().slice(0, 100) || '' : '';
+  const query = actor || params.get('s')?.trim().slice(0, 100) || '';
+  const mediaSection = hasAdultCatalogMetadata(section);
   const requestedRank = params.get('rank');
-  const rank = !query && !tag && isHgRankingKind(requestedRank) ? requestedRank : undefined;
-  const section = SECTIONS.find(item => item.id === params.get('section'))?.id ?? 'all';
-  const navigate = (nextSection: Section, text: string, nextTag = '', nextRank?: HgRankingKind) => {
+  const rank = query || requestedRank === 'catalog' ? undefined : mediaSection
+    ? requestedRank === 'views' ? requestedRank : undefined
+    : isHgRankingKind(requestedRank) ? requestedRank : DEFAULT_SHORT_RANK;
+  const viewSource = rank === 'views' ? params.get('source')?.slice(0, 240) || '' : '';
+  const navigate = (nextSection: AdultSection, text: string, nextRank?: AdultRank, source?: string) => {
     const next = new URLSearchParams();
-    if (nextSection !== 'all') next.set('section', nextSection);
+    if (nextSection !== 'short') next.set('section', nextSection);
     if (text) next.set('s', text);
-    else if (nextTag) next.set('tag', nextTag);
-    else if (nextRank) next.set('rank', nextRank);
+    if (nextRank && !text) {
+      next.set('rank', nextRank);
+      if (nextRank === 'views' && source) next.set('source', source);
+    } else if (!text && nextSection === 'short') next.set('rank', 'catalog');
     router.push(next.size ? `/adult?${next.toString()}` : '/adult', { scroll: false });
   };
   return <div className="min-h-screen flex flex-col">
-    <Header showSearch={enabled} initialQuery={enabled ? query : ''} searchPlaceholder="搜索片库…" onSearch={text => navigate(section, text)} />
+    <Header showSearch={enabled} initialQuery={enabled ? query : ''} searchPlaceholder="搜索片库…"
+      onSearch={text => navigate(section, text, section === 'short' ? DEFAULT_SHORT_RANK : undefined)} />
     <main className="search-layout flex-1">
-      {enabled ? <AdultLibrary query={query} section={section} tag={tag} rank={rank} onSection={value => navigate(value, query, tag, rank)}
-        onTag={value => navigate(section, '', value)} onRank={value => navigate(section, '', '', value)} />
+      {enabled ? <AdultLibrary query={query} actor={actor} section={section} rank={rank} viewSource={viewSource}
+        onSection={value => {
+          if (value === section) return;
+          navigate(value, query, value === 'short' ? DEFAULT_SHORT_RANK : 'views');
+        }}
+        onRank={(value, source) => navigate(section, '', value, source)}
+        onActor={name => router.push(`/adult?${new URLSearchParams({ section: 'movie', actor: name })}`)} />
         : <EmptyState title="H 分页已关闭" description="可在「设置 → 偏好设置 → 首页与内容」中开启。" />}
     </main>
     <SiteFooter />
   </div>;
 }
 
-function AdultLibrary({ query, section, tag, rank, onSection, onTag, onRank }: {
-  query: string; section: Section; tag: string; rank?: HgRankingKind;
-  onSection: (section: Section) => void; onTag: (tag: string) => void; onRank: (rank?: HgRankingKind) => void;
+function AdultLibrary({ query, actor, section, rank, viewSource, onSection, onRank, onActor }: {
+  query: string; actor: string; section: AdultSection; rank?: AdultRank; viewSource: string;
+  onSection: (section: AdultSection) => void; onRank: (rank?: AdultRank, source?: string) => void; onActor: (actor: string) => void;
 }) {
   const enabled = useVodSources();
-  const sources = useMemo(() => sourcesForKind(enabled, 'adult'), [enabled]);
-  const hgSources = useMemo(() => sources.filter(isHgSource), [sources]);
+  const bySection = useMemo(() => ({
+    short: sourcesForHSection(enabled, 'short').filter(isHgSource),
+    movie: sourcesForHSection(enabled, 'movie'),
+    anime: sourcesForHSection(enabled, 'anime'),
+  }), [enabled]);
+  const sources = bySection[section];
+  const hgSources = bySection.short;
   const rankSources = hgSources.filter(source => hgSourceHasRankings(source.hg));
-  const rankSource = rankSources.find(source => source.preferred) ?? rankSources[0];
+  const rankSource = section === 'short' ? rankSources[0] : undefined;
   const rankingIndex = HG_RANKINGS.findIndex(item => item.id === rank);
   const selectedRanking = HG_RANKINGS[rankingIndex];
   const [selection, setSelection] = useState<{ item: SearchResultItem; candidates?: SearchResultItem[]; manual?: boolean }>();
@@ -84,24 +100,20 @@ function AdultLibrary({ query, section, tag, rank, onSection, onTag, onRank }: {
   const filters = useAppStore(state => state.adultContentFilters);
   const updateSettings = useAppStore(state => state.updateSettings);
   const ruleCount = filters.keywords.length + filters.tags.length;
+  const mediaSection = hasAdultCatalogMetadata(section);
   const { data: tagGroups = [], isFetching: loadingTags } = useQuery({
     queryKey: ['adult-tag-groups', hgSources],
     queryFn: ({ signal }) => api.adultTagGroups(hgSources, signal),
-    enabled: !!hgSources.length, staleTime: 10 * 60_000,
+    enabled: showFilterSettings && !!hgSources.length, staleTime: 10 * 60_000,
   });
   const queryClient = useQueryClient();
-  const catalogKey = ['adult-catalog', sources, tag] as const;
-  const catalogSources = tag ? hgSources : sources;
-  const catalog = useInfiniteQuery<SearchResponse, Error, InfiniteData<SearchResponse, number>, typeof catalogKey, number>({
-    queryKey: catalogKey, initialPageParam: 1,
-    queryFn: ({ pageParam, signal }) => api.adultCatalog(catalogSources, pageParam, signal, tag),
-    getNextPageParam: (page, _pages, index) => page.hasMore && !page.failures.length ? index + 1 : undefined,
-    enabled: !query && !rank && !!catalogSources.length, staleTime: 60000, gcTime: 30 * 60_000,
+  const catalogOptions = adultCatalogOptions(sources, section);
+  const catalog = useInfiniteQuery({
+    ...catalogOptions, enabled: !query && !rank && !!sources.length,
     refetchOnMount: () => !hasAdultBrowsePosition(),
   });
   const retryCatalogPage = useMutation({
-    mutationFn: ({ page, sources, tag }: { key: typeof catalogKey; page: number; sources: SourceConfig[]; tag: string }) =>
-      api.adultCatalog(sources, page, undefined, tag),
+    mutationFn: ({ key, page }: { key: typeof catalogOptions.queryKey; page: number }) => api.adultCatalog(key[1], page, undefined, key[2]),
     onSuccess: (data, { key, page }) => {
       queryClient.setQueryData<InfiniteData<SearchResponse, number>>(key, current => current && ({
         ...current, pages: current.pages.map((previous, i) => current.pageParams[i] === page ? data : previous),
@@ -109,26 +121,58 @@ function AdultLibrary({ query, section, tag, rank, onSection, onTag, onRank }: {
     },
   });
   const search = useQuery({
-    queryKey: ['adult-search', query, sources],
-    queryFn: ({ signal }) => api.search(query, sources, false, { signal, kind: 'adult', includeBackups: true }),
+    queryKey: ['adult-search', query, sources, section, !!actor],
+    queryFn: ({ signal }) => api.search(query, sources, false, { signal, kind: 'adult', includeBackups: true, hSection: section, castOnly: !!actor }),
     enabled: !!query && !!sources.length, staleTime: 60000,
   });
   const rankings = useQueries({
     queries: HG_RANKINGS.map(({ id }) => ({
       queryKey: ['adult-ranking', rankSource, id],
       queryFn: rankSource ? ({ signal }: { signal: AbortSignal }) => api.adultRanking(rankSource, id, signal) : skipToken,
-      staleTime: 5 * 60_000, retry: false,
+      staleTime: ADULT_CATALOG_TTL_MS, gcTime: ADULT_CATALOG_TTL_MS, retry: false,
     })),
   });
   const ranking = rankings[rankingIndex];
-  const active = ranking ?? (query ? search : catalog);
+  const views = rank === 'views';
+  const viewOptions = useMemo(() => ({
+    movie: adultViewRankOptions(queryClient, bySection.movie, 'movie'),
+    anime: adultViewRankOptions(queryClient, bySection.anime, 'anime'),
+  }), [queryClient, bySection]);
+  const viewCatalog = useQuery({ ...viewOptions[section === 'anime' ? 'anime' : 'movie'], enabled: views && !!sources.length });
+  useEffect(() => {
+    let disposed = false;
+    let pending: QueryKey | undefined;
+    const preload = async () => {
+      for (const options of Object.values(viewOptions)) {
+        if (disposed) return;
+        if (!options.queryKey[1].length) continue;
+        pending = options.queryKey;
+        await queryClient.prefetchQuery(options);
+        pending = undefined;
+      }
+    };
+    const timer = window.setTimeout(() => void preload(), MEDIA_PRELOAD_DELAY_MS);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      if (pending) void queryClient.cancelQueries({ queryKey: pending, exact: true, type: 'inactive' });
+    };
+  }, [queryClient, viewOptions]);
+  const boards = useMemo(() => mediaSection && viewCatalog.data ? adultViewRankings(viewCatalog.data.items, section) : undefined,
+    [mediaSection, section, viewCatalog.data]);
+  const boardSources = boards ? sources.filter(source => boards.has(source.key)) : [];
+  const boardSource = boardSources.find(source => source.key === viewSource) ?? boardSources[0];
+  const boardEntries = boardSource ? boards?.get(boardSource.key) : undefined;
+  const nativeOptions = section === 'short' ? HG_RANKINGS : [];
+  const active = views ? viewCatalog : ranking ?? (query ? search : catalog);
   const partialPage = catalog.data?.pages.at(-1);
   const partialPageNumber = partialPage?.failures.length ? catalog.data?.pageParams.at(-1) : undefined;
   const canLoadMore = !rank && !query && (catalog.hasNextPage || catalog.isFetchNextPageError || partialPageNumber !== undefined);
   const groups = useMemo<CatalogEntry[]>(() => {
-    const inSection = (row: SearchResultItem) => row.isAdult && (section === 'all' || sectionOf(row) === section);
+    const inSection = (row: SearchResultItem) => row.isAdult && adultSectionOf(row) === section;
     if (rank) {
-      return (ranking?.data ?? []).filter(({ item }) => inSection(item)).flatMap(({ item, position, metricValue }) =>
+      const entries = views ? boardEntries : ranking?.data;
+      return (entries ?? []).filter(({ item }) => inSection(item)).flatMap(({ item, position, metricValue }) =>
         aggregateResults([item]).map(group => ({ group: { ...group, key: `${item.sourceKey}:${item.vodId}` }, rank: position, metricValue })));
     }
     const rows = query ? search.data?.list ?? [] : catalog.data?.pages.flatMap(page => page.list) ?? [];
@@ -138,65 +182,76 @@ function AdultLibrary({ query, section, tag, rank, onSection, onTag, onRank }: {
       unique.set(`${row.sourceKey}:${row.vodId}`, row);
     }
     return aggregateResults([...unique.values()], { separateSameSourceTitles: true }).map(group => ({ group }));
-  }, [rank, ranking?.data, query, search.data, catalog.data, section]);
-  const list = useMemo(() => {
+  }, [rank, ranking?.data, views, boardEntries, query, search.data, catalog.data, section]);
+  const visibleGroups = useMemo(() => {
     if (!ruleCount) return groups;
     const blocked = adultContentMatcher(filters);
     return groups.filter(({ group }) => !group.items.some(blocked));
   }, [filters, groups, ruleCount]);
-  const allHidden = groups.length > 0 && list.length === 0;
+  const allHidden = groups.length > 0 && visibleGroups.length === 0;
   useEffect(() => {
     if (!active.data) return;
     const frame = requestAnimationFrame(() => restoreAdultBrowsePosition(canLoadMore));
     return () => cancelAnimationFrame(frame);
-  }, [active.data, canLoadMore, query, rank, section, tag]);
-  const failures = rank ? undefined : query ? search.data?.failures.length : catalog.data?.pages.at(-1)?.failures.length;
+  }, [active.data, canLoadMore, query, rank, section]);
+  const failures = views ? viewCatalog.data?.failures : rank ? undefined : query ? search.data?.failures.length : catalog.data?.pages.at(-1)?.failures.length;
+  const cards = visibleGroups.map(({ group, rank: position, metricValue }) => <AggregatedCard key={group.key}
+    group={{ ...group, items: uniqueAdultPlaybacks(group.items) }} sources={sources} showQuality={false} showAdultBadge={false}
+    showCatalogMetadata={mediaSection} showCast={section === 'movie'}
+    ranking={position === undefined ? undefined : { position, metricValue, metricLabel: views ? '浏览量' : selectedRanking?.metric }}
+    onOpen={(item, candidates, manual) => setSelection({ item, candidates, manual })} />);
   return <>
-    <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
+    <header className="adult-catalog-header">
       <h1 className="text-2xl font-semibold text-content">H</h1>
-      <div role="group" aria-label="片库分类" className="adult-catalog-filters flex flex-wrap gap-1.5">
+      <nav aria-label="片库分类" className="adult-catalog-filters flex justify-center gap-1.5">
         {SECTIONS.map(option => <button type="button" key={option.id} aria-pressed={section === option.id}
           className="btn-ghost" onClick={() => onSection(option.id)}>{option.label}</button>)}
-        {!rank && (tag || tagGroups.length > 0) && <select className="input adult-tag-filter" aria-label="按片目标签筛选" value={tag}
-          onChange={event => onTag(event.target.value)}>
-          <option value="">全部标签</option>
-          {tag && !tagGroups.some(group => group.tags.includes(tag)) && <option value={tag}>{tag}</option>}
-          {tagGroups.map(group => <optgroup key={group.name} label={group.name}>
-            {group.tags.map(name => <option value={name} key={name}>{name}</option>)}
-          </optgroup>)}
-        </select>}
-        <button type="button" className="btn-ghost" aria-haspopup="dialog" onClick={() => setShowFilterSettings(true)}>
-          <Icon name="gear" className="w-4 h-4" />屏蔽设置{ruleCount > 0 && <span className="text-muted">{ruleCount}</span>}
-        </button>
-      </div>
+      </nav>
+      <button type="button" className="adult-catalog-settings btn-ghost" aria-haspopup="dialog" onClick={() => setShowFilterSettings(true)}>
+        <Icon name="gear" className="w-4 h-4" />屏蔽设置
+      </button>
     </header>
-    {(rankSource || rank) && <div className="adult-rank-nav" role="group" aria-label="片库与榜单">
-      {HG_RANKINGS.map(item => <button key={item.id} type="button" disabled={!rankSource}
+    {(mediaSection || rankSource || rank) && <div className="adult-rank-nav" role="group" aria-label="片库与榜单">
+      {mediaSection && <button type="button" aria-pressed={views} onClick={() => onRank('views')}>
+        {section === 'anime' ? '动漫浏览榜' : '影片浏览榜'}
+      </button>}
+      {nativeOptions.map(item => <button key={item.id} type="button" disabled={!rankSource}
         aria-pressed={rank === item.id} onClick={() => onRank(item.id)}>{item.name}</button>)}
       <button type="button" aria-pressed={!rank} onClick={() => onRank()}>片库</button>
     </div>}
-    {!sources.length ? <EmptyState title="没有已启用的 H 分页点播源" description="到「设置 → 点播源」检查源的成人分类和启用状态。" />
-      : tag && !hgSources.length ? <EmptyState title="当前点播源未提供标签筛选" />
-      : rank && !rankSource ? <EmptyState title="当前点播源未提供榜单" />
+    {actor && <div className="adult-actor-results">
+      <h2>{actor} 参演的影片</h2>
+      <button type="button" className="btn-ghost btn-sm" onClick={() => onRank()}>返回片库</button>
+    </div>}
+    {!sources.length ? <EmptyState title={section === 'short' ? '没有已启用的黄果短剧源' : `没有可用于 H ${section === 'movie' ? '影片' : '动漫'}的点播源`}
+      description={section === 'short' ? '到「设置 → 点播源」启用黄果短剧。' : '到「设置 → 点播源」测活并核对源内类目。'} />
+      : rank && !views && !rankSource ? <EmptyState title="当前点播源未提供榜单" />
       : active.isPending ? <LoadingState label={rank ? '正在读取榜单…' : query ? '正在搜索片库…' : '正在读取片库…'} />
       : active.isError && !active.data ? <EmptyState title={rank ? '榜单暂时无法加载' : '片库暂时无法加载'} action={<button type="button" className="btn-ghost" onClick={() => void active.refetch()}>重试</button>} />
       : <>
+        {views && viewCatalog.data && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
+          {boardSources.length > 1 ? <label className="flex items-center gap-2">榜单来源
+            <select className="input adult-tag-filter" value={boardSource?.key ?? ''} onChange={event => onRank('views', event.target.value)}>
+              {boardSources.map(source => <option key={source.key} value={source.key}>{source.name}</option>)}
+            </select>
+          </label> : boardSource && <span>榜单来源 · {boardSource.name}</span>}
+          <span>按片源返回的浏览量排序 · 取自片库前 {viewCatalog.data.pages} 页</span>
+          {(viewCatalog.data.incomplete || !!viewCatalog.data.failures) && <button type="button" className="btn-ghost btn-sm"
+            disabled={viewCatalog.isFetching} onClick={() => void viewCatalog.refetch()}>{viewCatalog.isFetching ? '正在补查…' : '补查榜单'}</button>}
+        </div>}
         {failures ? <p role="status" className="mb-3 text-sm text-muted">{failures} 个源暂未响应</p> : null}
-        {list.length ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {list.map(({ group, rank: position, metricValue }) => <AggregatedCard key={group.key} group={group} sources={sources} showQuality={false} showAdultBadge={false}
-            ranking={position === undefined ? undefined : { position, metricValue, metricLabel: selectedRanking?.metric }}
-            onOpen={(item, candidates, manual) => setSelection({ item, candidates, manual })} />)}
-        </div> : !canLoadMore && <EmptyState variant="plain" title={allHidden ? '当前结果均已屏蔽' : rank ? '当前分类下暂无上榜片目' : tag ? '当前分类下没有匹配此标签的片目' : query ? '未找到匹配片目' : '当前已加载的目录中没有此类片目'} />}
-        {canLoadMore && <InfiniteCatalogLoader key={tag} loading={catalog.isFetching || retryCatalogPage.isPending}
+        {cards.length ? mediaSection ? <AdultMasonry>{cards}</AdultMasonry> : <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{cards}</div>
+          : !canLoadMore && <EmptyState variant="plain" title={allHidden ? '当前结果均已屏蔽' : views ? '片库样本中暂无可排序的浏览量' : rank ? '当前分类下暂无上榜片目' : actor ? '暂未找到该演员的影片' : query ? '未找到匹配片目' : '当前已加载的目录中没有此类片目'} />}
+        {canLoadMore && <InfiniteCatalogLoader key={section} loading={catalog.isFetching || retryCatalogPage.isPending}
           error={!retryCatalogPage.isPending && (catalog.isFetchNextPageError || partialPageNumber !== undefined)} auto compact
           onLoad={() => partialPageNumber === undefined ? catalog.fetchNextPage({ cancelRefetch: false })
-            : retryCatalogPage.mutateAsync({ key: catalogKey, page: partialPageNumber, sources: catalogSources, tag })} />}
+            : retryCatalogPage.mutateAsync({ key: catalogOptions.queryKey, page: partialPageNumber })} />}
       </>}
-    <DetailModal item={selection?.item ?? null} candidates={selection?.candidates} sources={sources} catalogKind="adult"
-      automatic={!selection?.manual} navigationKey={JSON.stringify([section, query, tag, rank])} onClose={() => setSelection(undefined)}
-      onSelectHgTag={value => { setSelection(undefined); onTag(value); }} />
+    <DetailModal item={selection?.item ?? null} candidates={selection?.candidates} sources={sources} catalogKind="adult" hSection={section}
+      automatic={!selection?.manual} navigationKey={JSON.stringify([section, query, !!actor, rank, viewSource])} onClose={() => setSelection(undefined)}
+      onActorOpen={section === 'movie' ? name => { setSelection(undefined); onActor(name); } : undefined} />
     {showFilterSettings && <AdultFilterSettings filters={filters} groups={tagGroups} loadingTags={loadingTags}
-      discoveredTags={groups.flatMap(({ group }) => group.items.flatMap(item => item.hgMetadata?.tags ?? []))}
+      discoveredTags={uniqueAdultTags(groups.flatMap(({ group }) => group.items.flatMap(adultItemTags)))}
       onClose={() => setShowFilterSettings(false)} onSave={value => {
         updateSettings({ adultContentFilters: value });
         setShowFilterSettings(false);

@@ -90,7 +90,7 @@ async function assertBackendStopped(url) {
     assert.deepEqual(status.defaultSubscriptions, []);
     await page.getByLabel('更多功能', { exact: true }).click();
     await page.getByRole('button', { name: '设置', exact: true }).click();
-    await expect(page.getByText('还没有添加任何点播源', { exact: true })).toBeVisible();
+    await expect(page.getByRole('tabpanel', { name: '点播源' }).getByText('还没有点播源', { exact: true })).toBeVisible();
     await page.screenshot({ path: path.join(output, 'empty-sources.png') });
     await page.keyboard.press('Escape');
     check('First launch has no playback sources, live sources or subscriptions; users supply their own');

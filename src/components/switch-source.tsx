@@ -1,4 +1,6 @@
 'use client';
+import type { AdultSection } from '@/lib/adult-catalog';
+import { sourcesForHSection } from '@/lib/adult-source-policy';
 import { lockBodyScroll } from '@/lib/body-scroll-lock';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -40,9 +42,9 @@ export interface SourceCandidate {
 /** 候选条目的稳定标识：选中态必须绑它，绑数组下标会在测速结果重排后指错源 */
 const candidateKey = (c: SourceCandidate) => `${c.source.key}_${c.result.vodId}`;
 
-async function measureCandidate(candidate: SourceCandidate, target: { index: number; label?: string; count?: number }, signal: AbortSignal, kind?: SourceMediaKind): Promise<SourceCandidate> {
+async function measureCandidate(candidate: SourceCandidate, target: { index: number; label?: string; count?: number }, signal: AbortSignal, kind?: SourceMediaKind, hSection?: AdultSection): Promise<SourceCandidate> {
   try {
-    const detail = await api.detail(candidate.result.vodId, candidate.source, signal, kind);
+    const detail = await api.detail(candidate.result.vodId, candidate.source, signal, kind, false, hSection);
     const index = matchEpisode({ ...target, count: target.count || detail.episodes.length }, detail);
     if (index === undefined) return { ...candidate, detail, media: undefined, episodes: detail.episodes.length, ok: false, error: '没有匹配的当前集' };
     const resolved = await api.resolvePlayback(detail.episodes[index], signal, kind ?? (candidate.source.scope === 'anime' || candidate.result.typeName === '动漫' ? 'anime' : undefined));
@@ -58,7 +60,7 @@ export function SwitchSourceModal({
   currentTitle,
   currentSourceKey,
   currentVodId,
-  currentIndex, currentYear, episodeLabel, episodeCount, onSelect, kind,
+  currentIndex, currentYear, episodeLabel, episodeCount, onSelect, kind, hSection,
   onClose,
   embedded = false,
 }: {
@@ -68,6 +70,7 @@ export function SwitchSourceModal({
   currentIndex: number;
   currentYear?: string;
   kind?: SourceMediaKind;
+  hSection?: AdultSection;
   episodeLabel?: string;
   episodeCount?: number;
   onSelect?: (candidate: SourceCandidate, index: number) => void;
@@ -96,7 +99,7 @@ export function SwitchSourceModal({
   useFocusTrap(true, panelRef);
 
   const enabledSources = useVodSources(true);
-  const sources = useMemo(() => sourcesForKind(enabledSources, kind), [enabledSources, kind]);
+  const sources = useMemo(() => kind === 'adult' ? hSection ? sourcesForHSection(enabledSources, hSection) : [] : sourcesForKind(enabledSources, kind), [enabledSources, kind, hSection]);
 
   useEffect(() => {
     // 弹窗打开期间锁定背景滚动；Esc 关闭（与其它弹窗一致）
@@ -123,7 +126,7 @@ export function SwitchSourceModal({
       // 1) 并行搜索所有选中源
       setPhase('searching');
       try {
-        const { list } = await api.search(currentTitle, sources, store.yellowFilter, { signal: controller.signal, kind, includeBackups: true });
+        const { list } = await api.search(currentTitle, sources, store.yellowFilter, { signal: controller.signal, kind, hSection, includeBackups: true });
         if (cancelled) return;
 
         // 标点归一化后精确匹配，排除解说、续集和其他年份的翻拍。
@@ -144,7 +147,7 @@ export function SwitchSourceModal({
         await Promise.all(Array.from({ length: Math.min(3, matched.length) }, async () => {
           while (cursor < matched.length && !controller.signal.aborted) {
             const index = cursor++;
-            measured[index] = await measureCandidate(matched[index], { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind);
+            measured[index] = await measureCandidate(matched[index], { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind, hSection);
           }
         }));
         if (cancelled) return;
@@ -169,7 +172,7 @@ export function SwitchSourceModal({
       retestAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTitle, currentYear, currentIndex, episodeLabel, episodeCount, store.yellowFilter, sources, kind]);
+  }, [currentTitle, currentYear, currentIndex, episodeLabel, episodeCount, store.yellowFilter, sources, kind, hSection]);
 
   const { qualities, probing, progress, probe, retry } = useQualityProbe(sources);
 
@@ -239,7 +242,7 @@ export function SwitchSourceModal({
     const controller = new AbortController();
     retestAbortRef.current = controller;
     try {
-      const measured = await measureCandidate(c, { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind);
+      const measured = await measureCandidate(c, { index: currentIndex, label: episodeLabel, count: episodeCount }, controller.signal, kind, hSection);
       if (controller.signal.aborted) return;
       setCandidates((prev) => prev.map((x) => candidateKey(x) === key ? measured : x));
       if (measured.media?.height) useAppStore.getState().setQuality({ [qualityKey(c.source.key, c.result.vodId)]: { height: measured.media.height, from: 'probe', timestamp: Date.now() } });

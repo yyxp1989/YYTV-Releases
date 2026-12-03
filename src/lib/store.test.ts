@@ -8,16 +8,24 @@ vi.mock('./db', () => ({
   saveLiveProbeResults: vi.fn(async () => {}),
 }));
 
-import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, resolveSource, SOURCE_DISABLE_LADDER, subKeyPrefix, useAppStore } from './store';
+import { isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, resolveSource, selectedVodSources, SOURCE_DISABLE_LADDER, subKeyPrefix, useAppStore, vodSourceAvailability } from './store';
 import { MAX_VOD_SOURCES, parseSourceListPayload } from './source-list';
+import { sourcesForHSection } from './adult-source-policy';
 import { applySourceSubscription } from './subscription-sync';
 import type { SourceConfig } from './types';
 import { sourceCheckFingerprint, sourceIdentity, sourceSupportsKind } from './source-policy';
-import { isVodCategoryEnabled, manualVodTags, sourceVodTags } from './vod-source-tags';
+import { isVodCategoryEnabled, manualVodTags, sourceVodTags, vodTagDisplayName, vodTagOptions } from './vod-source-tags';
 
 const store = () => useAppStore.getState();
 
 const list = (urls: string[]): Omit<SourceConfig, 'key'>[] => urls.map((url) => ({ name: url, url }));
+
+it('显示 H，同时保留旧配置的分类标识和已有同名自定义分类', () => {
+  const options = vodTagOptions(['H'], ['ｈ', '自定义']);
+  expect(options.find(tag => tag.id === 'adult')).toEqual({ id: 'adult', name: 'H' });
+  expect(vodTagDisplayName(options.find(tag => tag.id === 'custom:h')!)).toBe('H（自定义）');
+  expect(vodTagOptions([], ['H', 'h', '成人']).map(tag => tag.id)).toEqual(['movie', 'tv', 'anime', 'adult']);
+});
 
 describe('音量均衡设置兼容与持久化', () => {
   it('旧配置缺字段时补默认值，保留原有设置；新参数写入配置快照', () => {
@@ -48,6 +56,34 @@ beforeEach(() => {
 });
 
 describe('点播源同步与测活', () => {
+  it('keeps H source eligibility scoped to proven categories and persists manual corrections', () => {
+    const source: SourceConfig = { key: 'h-mixed', name: '验收综合源', url: 'https://cms.example/h-catalog' };
+    store().addCustomApi(source);
+    store().recordSourceChecks({ [source.key]: {
+      checkedAt: Date.now(), fingerprint: sourceCheckFingerprint(source), status: 'playable', ms: 1, categoryEvidence: 'catalog',
+      categories: [
+        { typeId: '31', name: '日本无码', kind: 'adult' },
+        { typeId: '32', name: '里番动漫', kind: 'adult' },
+        { typeId: '33', name: '国产电影', kind: 'movie' },
+        { typeId: '34', name: '特别企划', kind: 'adult' },
+        { typeId: '35', name: '成人伦理', kind: 'adult' },
+      ],
+    } });
+    const eligible = () => selectedVodSources(store());
+    expect(sourcesForHSection(eligible(), 'movie')[0].hCatalogs?.movie?.ids).toEqual(['31']);
+    expect(sourcesForHSection(eligible(), 'anime')[0].hCatalogs?.anime?.ids).toEqual(['32']);
+    expect(sourcesForHSection(eligible(), 'short')).toEqual([]);
+    const address = sourceIdentity(source.url);
+    store().applyHCategoryOverrides({ [address]: { '34': 'anime' } });
+    expect(eligible()[0].hCatalogs?.anime?.ids).toEqual(['32', '34']);
+    store().saveVodSourceTags({}, [], { [address]: { adult: false } });
+    expect(sourcesForHSection(eligible(), 'anime')).toEqual([]);
+    store().saveVodSourceTags({}, [], { [address]: { adult: true } });
+    expect(eligible()[0].hCatalogs?.anime?.ids).toEqual(['32', '34']);
+    store().applyHCategoryOverrides({ [address]: { '34': null } });
+    expect(eligible()[0].hCatalogs?.anime?.ids).toEqual(['32']);
+  });
+
   it('keeps installed sources when a reordered subscription is truncated', () => {
     const sub = 'https://feed.example/limited.json';
     const sources = list(Array.from({ length: MAX_VOD_SOURCES + 1 }, (_, index) => `https://cms.example/source/${index}`));
@@ -146,6 +182,59 @@ describe('点播源手工分类', () => {
     store().saveVodSourceTags({ [url]: { adult: true } }, []);
     expect(sourceSupportsKind(resolveSource(store(), mixed.key)!, 'adult')).toBe(true);
   });
+  it('reclassifies existing ethics measurements without dropping genuine H evidence or manual labels', () => {
+    const source = { key: 'mixed', name: '综合源', url: 'https://mixed.example/api' };
+    useAppStore.setState({ customAPIs: [source], selectedKeys: [source.key], adultPageEnabled: true });
+    store().saveVodSourceTags({ [source.url]: { 'custom:我的片单': true } }, ['我的片单']);
+    store().recordSourceChecks({ mixed: {
+      fingerprint: sourceCheckFingerprint(source), checkedAt: 20, status: 'playable', ms: 20, categoryEvidence: 'catalog',
+      categories: [{ kind: 'adult', name: '成人 伦理', typeId: '12' }, { kind: 'adult', name: '伦理片', typeId: '20' },
+        { kind: 'adult', name: 'AV', typeId: '31' }],
+    } });
+    const resolved = resolveSource(store(), source.key)!;
+    expect(resolved.adultOnly).toBe(false);
+    expect(resolved.adultCatalog?.ids).toEqual(['31']);
+    expect(sourceSupportsKind(resolved, 'movie')).toBe(true);
+    expect(sourceVodTags(source, store().sourceChecks[source.key], store().vodSourceTags).has('custom:我的片单')).toBe(true);
+  });
+
+  it('uses each source category within a group and preserves preferences across parent switches', () => {
+    const subscription = 'https://sets.example/list.json';
+    const movie = { name: '电影源', url: 'https://movie.example/api', vodGroup: '片库' };
+    const tv = { name: '剧集源', url: 'https://tv.example/api', vodGroup: '片库' };
+    store().addSubscription(subscription);
+    store().applySubscriptionSources(subscription, [movie, tv], true);
+    const [a, b] = store().customAPIs;
+    store().saveVodSourceTags({ [a.url]: { movie: true }, [b.url]: { tv: true } }, []);
+    const movieKeys = () => selectedVodSources(store()).filter(source => sourceSupportsKind(source, 'movie')).map(source => source.key);
+    expect(movieKeys()).toEqual([a.key]);
+    store().setVodGroupEnabled(subscription, '片库', false);
+    expect(movieKeys()).toEqual([]);
+    expect(store().selectedKeys).toEqual([a.key, b.key]);
+    store().setVodGroupEnabled(subscription, '片库', true);
+    expect(movieKeys()).toEqual([a.key]);
+    store().saveVodSourceTags({}, [], { [a.url]: { movie: false } });
+    expect(vodSourceAvailability(store(), resolveSource(store(), a.key)!)).toBe('no-category');
+    expect(selectedVodSources(store()).map(source => source.key)).toEqual([b.key]);
+    store().toggleSourceSelected(a.key);
+    store().toggleSourceSelected(a.key);
+    expect(movieKeys()).toEqual([]);
+  });
+
+  it('suspends H-only sources during page hiding without clearing their master switch', () => {
+    const explicit = { key: 'explicit', name: '样例源', url: 'https://marked.example/api', isAdult: true };
+    const inferred = { key: 'inferred', name: '样例插件', url: 'https://module.example/feed', hg: {
+      id: 'com.hghubx.huangguo', version: '1', apiVersion: '1', origin: 'https://module.example', name: '样例插件',
+      channels: [{ kind: 'video', id: 'one', label: 'AV' }],
+    } };
+    useAppStore.setState({ customAPIs: [explicit, inferred], selectedKeys: [explicit.key, inferred.key], adultPageEnabled: false });
+    store().updateSettings({ yellowFilter: true });
+    expect(store().selectedKeys).toEqual([explicit.key, inferred.key]);
+    expect(selectedVodSources(store())).toEqual([]);
+    store().updateSettings({ adultPageEnabled: true });
+    expect(selectedVodSources(store()).map(source => source.key)).toEqual([explicit.key, inferred.key]);
+  });
+
   it('keeps disabled category labels while excluding those categories from source selection', () => {
     const mixed: SourceConfig = { key: 'mixed', name: '综合源', url: 'https://mixed.example/api' };
     const fixed: SourceConfig = { key: 'fixed', name: '专用源', url: 'https://fixed.example/api', isAdult: true };

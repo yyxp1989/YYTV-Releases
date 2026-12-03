@@ -4,7 +4,7 @@ import { newImportedSourceKey, sourceIdentity } from './source-policy';
 
 export const SOURCE_IMPORT_MAX_BYTES = 2 * 1024 * 1024;
 interface ImportState {
-  customAPIs: SourceConfig[]; envSources: SourceConfig[]; selectedKeys: string[]; yellowFilter: boolean; adultPageEnabled?: boolean;
+  customAPIs: SourceConfig[]; envSources: SourceConfig[]; selectedKeys: string[];
   liveSubscriptions: LiveSubscription[]; liveEnvSources: { url: string }[]; liveSelectedUrls: string[];
 }
 const liveIdentity = (url: string) => { try { return new URL(url).href; } catch { return url; } };
@@ -24,7 +24,7 @@ export function planSourceImport(state: ImportState, payload: SourceListPayload)
     keys.add(key); vodUrls.add(identity);
     const { enabled, ...config } = source;
     customAPIs.push({ ...config, key }); vodCount++;
-    if (enabled !== false && !(source.isAdult && state.yellowFilter && !state.adultPageEnabled)) selectedKeys.push(key);
+    if (enabled !== false) selectedKeys.push(key);
   }
   for (const source of payload.liveSources) {
     const identity = liveIdentity(source.url);

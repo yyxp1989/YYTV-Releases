@@ -5,6 +5,8 @@ import { ApiError, api } from '@/lib/client-api';
 import { planSourceImport, SOURCE_IMPORT_MAX_BYTES } from '@/lib/source-import';
 import { normalizeSubscriptionUrl, normalizeUrl } from '@/lib/source-list';
 import { animeAdapter, newImportedSourceKey, sourceCheckFingerprint, sourceIdentity } from '@/lib/source-policy';
+import { hasMissingHMetadata, sourceCheckPassed } from '@/lib/source-check-quality';
+import { findSourceMirrors, installedSourcesToRecheck } from '@/lib/source-mirrors';
 import { applySourceSubscription } from '@/lib/subscription-sync';
 import { keyBelongsToSubscription, subKeyPrefix, useAppStore } from '@/lib/store';
 import { describeParseStats } from '@/lib/tvbox-parser';
@@ -17,7 +19,7 @@ import { useSourceProbe } from './use-source-probe';
 const STATUS: Record<SourceCheckStatus, string> = {
   playable: '样本通过',
   'no-sample': '暂无检测样本',
-  'media-unavailable': '媒体未通过',
+  'media-unavailable': '片库可读，样本播放未验证',
   unreachable: '接口未连通',
   restricted: '访问受限',
   invalid: '格式不兼容',
@@ -29,14 +31,20 @@ export function VodCheckStatus({ result, checking, showDate = false }: {
 }) {
   if (checking) return <span className="text-accent">正在测活…</span>;
   if (!result) return <span className="text-muted">未检测</span>;
-  const detail = [result.sampleTitle && `样本「${result.sampleTitle}」`, result.error].filter(Boolean).join(' · ');
-  return <span title={detail || undefined} className="inline-flex flex-wrap items-baseline gap-x-1.5">
-    <span className={result.status === 'playable' ? 'text-success' : 'text-warning'}>{STATUS[result.status]}</span>
+  const quality = hasMissingHMetadata(result) ? result.hMetadata : undefined;
+  const missing = quality ? [
+    ['简介', quality.missing.synopsis], ['日期', quality.missing.date], ['时长', quality.missing.duration],
+  ].flatMap(([label, count]) => count ? [`${label} ${count}/${quality.samples}`] : []) : [];
+  const reason = result.error === '媒体样本未通过' ? '重新测活可查看具体原因' : result.error;
+  return <span title={result.sampleTitle && `样本「${result.sampleTitle}」`} className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-x-1.5">
+    <span className={sourceCheckPassed(result) ? 'text-success' : 'text-warning'}>{quality && result.status === 'playable' ? '可播放' : STATUS[result.status]}</span>
+    {quality && <span className="text-warning">片源信息缺失 <span className="text-muted">· {missing.join('、')}</span></span>}
     {result.ms > 0 && <span className="tabular-nums">{result.ms} ms</span>}
     {result.height && <span className="tabular-nums">{result.height}p</span>}
     {showDate && Math.abs(result.checkedAt) <= 8.64e15 && <time dateTime={new Date(result.checkedAt).toISOString()}>
       {new Date(result.checkedAt).toLocaleString()}
     </time>}
+    {reason && <span className="min-w-0 basis-full break-words text-muted">{reason}</span>}
   </span>;
 }
 
@@ -82,7 +90,7 @@ function planReview(title: string, payload: SourceListPayload, url?: string, upd
 }
 
 function reviewLocalList(name: string, payload: SourceListPayload) {
-  return planReview(name, { ...payload, name }, `local:${newImportedSourceKey('group')}`, false, true);
+  return planReview(name, { ...payload, name }, payload.vodCollections ? undefined : `local:${newImportedSourceKey('group')}`, false, true);
 }
 
 export function useVodSourceImport() {
@@ -107,8 +115,17 @@ export function useVodSourceImport() {
     setResults({});
     setError('');
   };
-  const check = (candidates: Candidate[]) => probe(candidates, (source, record) =>
-    setResults(current => ({ ...current, [source.key]: record })));
+  const check = async (candidates: Candidate[]) => {
+    const checked: SourceCheckRecord[] = [];
+    const done = await probe(candidates, (source, record) => {
+      checked.push(record);
+      setResults(current => ({ ...current, [source.key]: record }));
+    });
+    if (!done) return;
+    const state = useAppStore.getState();
+    const existing = installedSourcesToRecheck(checked, [...state.customAPIs, ...state.envSources], state.sourceChecks);
+    await probe(existing, (source, record) => useAppStore.getState().recordSourceChecks({ [source.key]: record }));
+  };
 
   const load = async (read: (signal: AbortSignal) => Promise<Review>, isUpdate = false) => {
     reset();
@@ -170,6 +187,7 @@ export function useVodSourceImport() {
         const payload = await api.fetchSourceList(subscription, signal);
         const existing = useAppStore.getState().subscriptions.find(row => row.url === subscription);
         const label = name.trim() || existing?.name || payload.name || endpoint.hostname;
+        if (payload.vodCollections && !existing) return reviewLocalList(label, payload);
         return planReview(label, { ...payload, name: label }, subscription, !!existing);
       } catch (failure) {
         if (mode !== 'auto' || /\.json$/i.test(endpoint.pathname) || !(failure instanceof ApiError) || failure.status !== 400) throw failure;
@@ -211,13 +229,30 @@ export function useVodSourceImport() {
     const next = {
       ...payload,
       sources: [...retained, ...selected.map(({ key, ...row }) => ({
-        ...row, hg: results[key]?.hg ?? row.hg, enabled: row.enabled !== false && results[key]?.status === 'playable',
+        ...row, hg: results[key]?.hg ?? row.hg, enabled: row.enabled !== false && sourceCheckPassed(results[key]),
       }))],
       liveSources: includeLive ? payload.liveSources : before.liveSubscriptions
         .filter(row => updating && url && row.fromSubscriptions.includes(url))
         .map(({ url, name, epg }) => ({ url, name: name || url, epg })),
     };
-    if (url) {
+    if (next.vodCollections && !updating) {
+      const byAddress = new Map(next.sources.map(row => [sourceIdentity(row.url), row]));
+      const independent: SourceListPayload['sources'] = [];
+      vodCount = 0;
+      liveCount = 0;
+      for (const collection of next.vodCollections) {
+        const rows = collection.urls.flatMap(address => byAddress.get(address) ?? []);
+        if (!rows.length) continue;
+        if (collection.kind !== 'collection') { independent.push(...rows); continue; }
+        const result = applySourceSubscription(`local:${newImportedSourceKey('group')}`, { name: collection.name, sources: rows, liveSources: [] }, true, true);
+        vodCount += result.vodCount;
+      }
+      if (independent.length) {
+        const plan = planSourceImport(useAppStore.getState(), { sources: independent, liveSources: [] });
+        useAppStore.setState(plan.patch);
+        vodCount += plan.vodCount;
+      }
+    } else if (url) {
       ({ vodCount, liveCount } = applySourceSubscription(url, next, true, local));
     } else {
       const plan = planSourceImport(before, next);
@@ -374,14 +409,23 @@ function VodImportReview({ review, state, onConfirm }: {
   const [includeLive, setIncludeLive] = useState(true);
   const [onlyPassed, setOnlyPassed] = useState(false);
   const [query, setQuery] = useState('');
-  const filterAdult = useAppStore(state => state.yellowFilter && !state.adultPageEnabled);
-  const passed = review.candidates.filter(row => state.results[row.key]?.status === 'playable');
-  const selected = review.candidates.filter(row => picks[row.key] ?? (!review.excluded.has(row.key) && state.results[row.key]?.status === 'playable'));
+  const custom = useAppStore(current => current.customAPIs);
+  const environment = useAppStore(current => current.envSources);
+  const installedReports = useAppStore(current => current.sourceChecks);
+  const returnedAddresses = new Set(review.payload.sources.map(row => sourceIdentity(row.url)));
+  const removedKeys = new Set(review.removed ? [...review.installed.values()].filter(source =>
+    !returnedAddresses.has(sourceIdentity(source.url))).map(source => source.key) : []);
+  const existing = [...custom, ...environment].filter(source => !removedKeys.has(source.key));
+  const mirrors = findSourceMirrors(review.candidates.filter(row => !review.excluded.has(row.key)), state.results, existing, installedReports);
+  const passed = review.candidates.filter(row => sourceCheckPassed(state.results[row.key]) && !mirrors.has(row.key));
+  const passedKeys = new Set(passed.map(row => row.key));
+  const selected = review.candidates.filter(row => picks[row.key] ?? (!review.excluded.has(row.key) && passedKeys.has(row.key)));
   const selectedKeys = new Set(selected.map(row => row.key));
   const term = query.trim().toLowerCase();
+  const collectionNames = new Map(review.payload.vodCollections?.flatMap(collection => collection.urls.map(address => [address, collection.name] as const)));
   const visible = (onlyPassed ? passed : review.candidates).filter(row =>
-    !term || [row.name, row.vodGroup, row.url].some(value => value?.toLowerCase().includes(term)));
-  const disabled = selected.filter(row => row.enabled === false || (row.isAdult && filterAdult) || state.results[row.key]?.status !== 'playable').length;
+    !term || [row.name, row.vodGroup, collectionNames.get(row.key), row.url].some(value => value?.toLowerCase().includes(term)));
+  const disabled = selected.filter(row => row.enabled === false || !sourceCheckPassed(state.results[row.key])).length;
   const stats = describeParseStats(review.payload.stats);
   return <div className="space-y-3">
     <div>
@@ -391,6 +435,7 @@ function VodImportReview({ review, state, onConfirm }: {
         {review.changed.length > 0 && ` · ${review.changed.length} 个源配置有变更`}
         {review.removed > 0 && ` · 远端移除 ${review.removed} 个`}
         {review.duplicates > 0 && ` · 跳过 ${review.duplicates} 个重复源`}
+        {mirrors.size > 0 && ` · 检出 ${mirrors.size} 个镜像源`}
       </p>
       {stats && <p className="mt-1 text-xs text-muted">{stats}</p>}
     </div>
@@ -402,9 +447,9 @@ function VodImportReview({ review, state, onConfirm }: {
           onClick={() => void state.check(review.changed)}>重新测活</button>}
       </div>
       <ul className="max-h-36 divide-y divide-line overflow-y-auto rounded-lg border border-line">
-        {review.changed.map(row => <li key={row.key} className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-muted">
+        {review.changed.map(row => <li key={row.key} className="grid gap-1 px-2.5 py-2 text-xs text-muted">
           <span className="truncate text-content" title={row.url}>{row.name}</span>
-          <span className="shrink-0"><VodCheckStatus result={state.results[row.key]} checking={state.checking.has(row.key)} />
+          <span><VodCheckStatus result={state.results[row.key]} checking={state.checking.has(row.key)} />
             {state.results[row.key] && state.results[row.key].status !== 'playable' && !state.checking.has(row.key) && ' · 保留原配置'}</span>
         </li>)}
       </ul>
@@ -419,7 +464,6 @@ function VodImportReview({ review, state, onConfirm }: {
           {passed.length > 0 && <>
             <button type="button" className="btn-ghost btn-sm" aria-pressed={onlyPassed} onClick={() => setOnlyPassed(value => !value)}>{onlyPassed ? '显示全部' : '仅看通过'}</button>
             <button type="button" className="btn-ghost btn-sm" onClick={() => {
-              const passedKeys = new Set(passed.map(row => row.key));
               setPicks(Object.fromEntries(review.candidates.map(row => [row.key, passedKeys.has(row.key) && !review.excluded.has(row.key)])));
             }}>选中通过</button>
           </>}
@@ -433,10 +477,11 @@ function VodImportReview({ review, state, onConfirm }: {
             <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-accent" checked={selectedKeys.has(row.key)}
               onChange={event => setPicks(current => ({ ...current, [row.key]: event.target.checked }))} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm text-content">{row.name}{row.vodGroup && <span className="ml-2 text-xs text-muted">{row.vodGroup}</span>}</span>
+              <span className="block truncate text-sm text-content">{row.name}{(collectionNames.has(row.key) || row.vodGroup) &&
+                <span className="ml-2 text-xs text-muted">{[collectionNames.get(row.key), row.vodGroup].filter(Boolean).join(' / ')}</span>}</span>
               <span className="block truncate text-xs text-muted" title={row.url}>{row.url}</span>
-              <span className="block text-xs text-muted"><VodCheckStatus result={state.results[row.key]} checking={state.checking.has(row.key)} />
-                {state.results[row.key]?.error && !state.checking.has(row.key) && ` · ${state.results[row.key].error}`}</span>
+              <span className="block text-xs text-muted"><VodCheckStatus result={state.results[row.key]} checking={state.checking.has(row.key)} /></span>
+              {mirrors.has(row.key) && <span className="block break-words text-xs text-warning">镜像源 · 与「{mirrors.get(row.key)}」的抽查片目及播放地址一致</span>}
               {review.excluded.has(row.key) && <span className="text-xs text-muted">此前已移除</span>}
             </span>
           </label>

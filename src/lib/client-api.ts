@@ -4,6 +4,8 @@ import type { SyncRequest, SyncResponse } from './user-sync-model';
 import type { HgTagGroup, PlaybackProbe, SourceCheckResult, SourceCheckTarget } from './types';
 import type { HgRankEntry, HgRankingKind } from './hg-rankings';
 import type { HgPlaybackResult } from './hg-mapping';
+import type { AdultSection } from './adult-catalog';
+import { sourcesForHSection } from './adult-source-policy';
 import type { CatalogFilters, CatalogResponse, BangumiScheduleResponse, MonthlyAnimeResponse, RatingResponse, RecommendItem, RecommendKind } from './recommend-catalog';
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
@@ -144,9 +146,10 @@ export const api = {
     wd: string,
     sources: SourceConfig[],
     filterAdult: boolean,
-    opts?: { signal?: AbortSignal; onSource?: (outcome: SourceSearchOutcome) => void; kind?: SourceMediaKind; includeBackups?: boolean }
+    opts?: { signal?: AbortSignal; onSource?: (outcome: SourceSearchOutcome) => void; kind?: SourceMediaKind; includeBackups?: boolean; hSection?: AdultSection; castOnly?: boolean }
   ): Promise<SearchResponse> => {
-    sources = sourcesForKind(sources, opts?.kind);
+    const hSection = opts?.kind === 'adult' ? opts.hSection : undefined;
+    sources = hSection ? sourcesForHSection(sources, hSection) : sourcesForKind(sources, opts?.kind);
     const kind = opts?.kind;
     const includeBackups = opts?.includeBackups;
     if (!sources.length) return { list: [], failures: [] };
@@ -156,17 +159,17 @@ export const api = {
       return request<SearchResponse>('/api/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wd, sources, filterAdult, kind, includeBackups }),
+        body: JSON.stringify({ wd, sources, filterAdult, kind, includeBackups, hSection, castOnly: opts?.castOnly || undefined }),
         signal,
       });
     }
-    return searchStream(wd, sources, filterAdult, onSource, signal, kind, includeBackups);
+    return searchStream(wd, sources, filterAdult, onSource, signal, kind, includeBackups, hSection, opts?.castOnly);
   },
 
-  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal, hgTag?: string) =>
+  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal, hSection?: AdultSection) =>
     request<SearchResponse>('/api/search', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page, hgTag }), signal,
+      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page, hSection }), signal,
     }),
 
   adultTagGroups: (sources: SourceConfig[], signal?: AbortSignal) =>
@@ -182,10 +185,11 @@ export const api = {
   hgPlayback: (reference: string, signal: AbortSignal, fresh = false) =>
     request<HgPlaybackResult>(fresh ? `${reference}&fresh=1` : reference, { signal, cache: 'no-store' }),
 
-  detail: (id: string, source: SourceConfig, signal?: AbortSignal, kind?: SourceMediaKind, fresh = false) => {
+  detail: (id: string, source: SourceConfig, signal?: AbortSignal, kind?: SourceMediaKind, fresh = false, hSection?: AdultSection) => {
     const sp = new URLSearchParams({ id, source: JSON.stringify(source) });
     const category = kind || (isAnimeOnlySource(source) ? 'anime' : undefined); if (category) sp.set('kind', category);
     if (fresh) sp.set('fresh', '1');
+    if (category === 'adult' && hSection) sp.set('hSection', hSection);
     return request<VideoDetail>(`/api/detail?${sp.toString()}`, { signal, ...(fresh ? { cache: 'no-store' } : {}) });
   },
 
@@ -397,12 +401,14 @@ async function searchStream(
   onSource: (outcome: SourceSearchOutcome) => void,
   signal?: AbortSignal,
   kind?: SourceMediaKind,
-  includeBackups?: boolean
+  includeBackups?: boolean,
+  hSection?: AdultSection,
+  castOnly?: boolean,
 ): Promise<SearchResponse> {
   const res = await fetch('/api/search?stream=1', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wd, sources, filterAdult, kind, includeBackups }),
+    body: JSON.stringify({ wd, sources, filterAdult, kind, includeBackups, hSection, castOnly }),
     signal,
   });
     throwForAuthStatus(res);

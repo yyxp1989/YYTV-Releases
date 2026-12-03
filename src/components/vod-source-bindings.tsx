@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { sourcesForKind } from '@/lib/source-policy';
 import { useAppStore } from '@/lib/store';
 import {
-  DEFAULT_VOD_SOURCE_BINDINGS, VOD_BINDING_TYPES, vodTagOptions, withVodSourceBindings,
+  DEFAULT_VOD_SOURCE_BINDINGS, VOD_BINDING_TYPES, vodTagDisplayName, vodTagOptions,
   type VodBindingTag, type VodSourceBindings,
 } from '@/lib/vod-source-tags';
 import { cn } from '@/lib/utils';
@@ -14,12 +14,10 @@ import { useVodSources } from './use-vod-sources';
 export function VodSourceBindingsDialog({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const tags = useAppStore(state => state.vodSourceTags);
-  const checks = useAppStore(state => state.sourceChecks);
   const saved = useAppStore(state => state.vodSourceBindings);
   const [draft, setDraft] = useState(saved);
-  const enabled = useVodSources();
+  const matchedSources = useVodSources(false, draft);
   const options = [...vodTagOptions(tags.names).filter(tag => tag.id !== 'adult'), { id: 'unknown' as const, name: '待分类' }];
-  const matchedSources = enabled.map(source => withVodSourceBindings(source, draft, tags, checks[source.key]));
   const toggle = (media: keyof VodSourceBindings, tag: VodBindingTag) => setDraft(current => ({
     ...current,
     [media]: current[media].includes(tag) ? current[media].filter(value => value !== tag) : [...current[media], tag],
@@ -41,7 +39,7 @@ export function VodSourceBindingsDialog({ onClose }: { onClose: () => void }) {
     <header className="flex shrink-0 items-start justify-between gap-3 px-4 py-4 sm:px-5">
       <div>
         <h2 id="vod-bindings-title" className="text-base font-semibold">分类绑定</h2>
-        <p className="mt-1 text-sm text-muted">每个分页可以多选分类。匹配任一分类的已启用源可用于该分页取源。</p>
+        <p className="mt-1 text-sm text-muted">每个分页可绑定多个分类。分组自动按组内源匹配，统计只包含当前可取源的条目。</p>
       </div>
       <button type="button" className="btn-ghost btn-sm" onClick={onClose} aria-label="关闭分类绑定">
         <Icon name="close" className="size-4" />
@@ -56,13 +54,14 @@ export function VodSourceBindingsDialog({ onClose }: { onClose: () => void }) {
             <span className="text-xs tabular-nums text-muted">{count} 个可用源</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            {options.map(({ id: tag, name: label }) => {
+            {options.map(option => {
+              const tag = option.id;
               const checked = draft[id].includes(tag);
               return <label key={tag} className={cn('flex max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-sm',
                 checked ? 'bg-accent/10 text-accent' : 'bg-chip text-content hover:bg-hover')}>
                 <input type="checkbox" checked={checked} className="size-3.5 shrink-0 accent-accent"
                   onChange={() => toggle(id, tag)} />
-                <span className="break-all">{label}</span>
+                <span className="break-all">{vodTagDisplayName(option)}</span>
               </label>;
             })}
           </div>

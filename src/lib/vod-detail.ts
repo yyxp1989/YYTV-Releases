@@ -5,10 +5,14 @@ import type { SourceConfig } from './types';
 
 export class BlockedDetailAddress extends Error {}
 
-export async function resolveCmsDetail(source: SourceConfig, id: string, detailRoot: string, signal: AbortSignal) {
-  const response = await fetchUpstream(cmsApiUrl(source.url.replace(/\/+$/, ''), { ac: 'videolist', ids: id }), {
-    timeoutMs: 10000, signal, headers: cmsRequestHeaders(),
+export function requestCmsDetail(source: SourceConfig, id: string, signal: AbortSignal, timeoutMs = 10000) {
+  return fetchUpstream(cmsApiUrl(source.url.replace(/\/+$/, ''), { ac: 'videolist', ids: id }), {
+    timeoutMs, signal, headers: cmsRequestHeaders(),
   });
+}
+
+export async function resolveCmsDetail(source: SourceConfig, id: string, detailRoot: string, signal: AbortSignal) {
+  const response = await requestCmsDetail(source, id, signal);
   let upstreamDetail;
   if (response.ok) {
     const data = await response.json();
@@ -26,7 +30,12 @@ export async function resolveCmsDetail(source: SourceConfig, id: string, detailR
   });
   if (page.ok) {
     const detail = parseDetailPageHtml(await page.text(), source);
-    if (source.isAdult || source.adultOnly || upstreamDetail?.videoInfo.isAdult) detail.videoInfo.isAdult = true;
+    if (upstreamDetail?.videoInfo.isAdult) {
+      // 备用网页只补播放地址，保留 JSON 已提供的片目资料。
+      const metadata = Object.fromEntries(Object.entries(upstreamDetail.videoInfo).filter(([, value]) => value !== undefined));
+      detail.videoInfo = { ...detail.videoInfo, ...metadata };
+    }
+    if (source.isAdult || source.adultOnly) detail.videoInfo.isAdult = true;
     return detail;
   }
   await page.body?.cancel().catch(() => {});

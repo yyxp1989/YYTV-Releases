@@ -14,7 +14,11 @@ import { useQualityProbe } from './use-quality-probe';
 import { useInView } from './use-in-view';
 
 import type { AggregatedGroup } from '@/lib/catalog';
+import { adultItemTags, uniqueAdultTags } from '@/lib/adult-catalog';
+import { castNames } from '@/lib/actor-identity';
 export { aggregateResults } from '@/lib/catalog';
+
+const catalogCardLabel = (label: string) => label === '里番动漫' ? '里番' : label;
 
 /**
  * 聚合影片卡片：
@@ -27,6 +31,8 @@ export function AggregatedCard({
   sources,
   showQuality = true,
   showAdultBadge = true,
+  showCatalogMetadata = false,
+  showCast = false,
   ranking,
 }: {
   group: AggregatedGroup;
@@ -35,17 +41,29 @@ export function AggregatedCard({
   sources?: SourceConfig[];
   showQuality?: boolean;
   showAdultBadge?: boolean;
+  showCatalogMetadata?: boolean;
+  showCast?: boolean;
   ranking?: { position: number; metricLabel?: string; metricValue?: number };
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedImages, setFailedImages] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
-  const showImg = !!group.pic && !imgFailed;
+  const poster = [group.pic, ...(showCatalogMetadata ? group.items.map(item => item.cmsMetadata?.alternateCover) : [])]
+    .find((url): url is string => !!url && !failedImages.includes(url));
 
   const multi = group.items.length > 1;
   const adult = useMemo(() => group.items.some((i) => i.isAdult), [group.items]);
   const hg = group.items.find(item => item.hgMetadata)?.hgMetadata;
+  const cms = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.score !== undefined)?.cmsMetadata : undefined;
+  const score = hg?.score ?? cms?.score;
+  const typeLabel = showCatalogMetadata && group.typeName ? catalogCardLabel(group.typeName) : group.typeName;
+  const tags = showCatalogMetadata ? uniqueAdultTags(group.items.flatMap(adultItemTags).map(catalogCardLabel))
+    .filter(tag => tag !== typeLabel || typeLabel !== '里番') : hg?.tags ?? [];
+  const productionCompany = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.productionCompany)?.cmsMetadata?.productionCompany : undefined;
+  const synopsis = showCatalogMetadata ? group.items.find(item => item.desc)?.desc : undefined;
+  const actors = showCast ? castNames(group.items.map(item => item.actor || '').join('、')) : [];
+  const posterClass = showCatalogMetadata ? 'adult-media-cover' : 'relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip';
 
   const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
 
@@ -97,11 +115,13 @@ export function AggregatedCard({
     <div
       ref={inViewRef}
       data-rank={ranking?.position}
-      className={cn('card', !multi && 'hover:scale-[1.02] hover:shadow-md', multi && expanded && 'ring-1 ring-accent/40')}
+      className={cn('card', showCatalogMetadata ? 'adult-media-card hover:border-accent/50' : !multi && 'hover:scale-[1.02] hover:shadow-md',
+        multi && expanded && 'ring-1 ring-accent/40')}
     >
       {/* 不用 h-full：展开面板需要撑高卡片，等高裁切会让面板不可见 */}
       <div
-        className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
+        className={cn('flex cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60',
+          showCatalogMetadata ? 'flex-col' : 'h-full')}
         role="button"
         tabIndex={0}
         aria-label={`${ranking ? `第 ${ranking.position} 名，` : ''}${group.name}，自动优选播放`}
@@ -113,35 +133,29 @@ export function AggregatedCard({
           }
         }}
       >
-        {showImg ? (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip">
+        <div className={cn(posterClass, !poster && (showCatalogMetadata ? 'is-empty' : 'flex items-center justify-center'))}>
+          {poster ? <>
             <SmartImage
-              url={group.pic}
+              key={poster}
+              url={poster}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={group.name}
-              className="absolute inset-0 h-full w-full object-cover"
-              onExhausted={() => setImgFailed(true)}
+              className={showCatalogMetadata ? undefined : 'absolute inset-0 h-full w-full object-cover'}
+              onExhausted={() => setFailedImages(current => current.includes(poster) ? current : [...current, poster])}
             />
-            <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
-            {multi && (
-              <span className="absolute top-1.5 left-1.5 tag bg-black/70 text-accent font-medium">
-                {group.items.length} 源
-              </span>
-            )}
-          </div>
-        ) : (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip flex items-center justify-center">
-            <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            {!showCatalogMetadata && <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />}
+          </> : (
+            <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
-            {multi && (
-              <span className="absolute top-1.5 left-1.5 tag bg-black/70 text-accent font-medium">
-                {group.items.length} 源
-              </span>
-            )}
-          </div>
-        )}
+          )}
+          {multi && (
+            <span className="absolute top-1.5 left-1.5 tag bg-black/70 text-accent font-medium">
+              {group.items.length} 源
+            </span>
+          )}
+        </div>
 
         <div className="p-2.5 flex flex-col flex-grow min-w-0">
           <div className="flex-grow">
@@ -149,10 +163,12 @@ export function AggregatedCard({
             <h3 className="font-semibold text-base text-content mb-1.5 line-clamp-2" title={group.name}>
               {group.name}
             </h3>
+            {actors.length > 0 && <p className="truncate text-sm text-muted mb-1.5" title={actors.join('、')}>{actors.slice(0, 3).join('、')}</p>}
+            {productionCompany && <p className="truncate text-sm text-muted mb-1.5" title={productionCompany}>制作公司 · {productionCompany}</p>}
             <div className="flex flex-wrap gap-1 mb-1.5">
-              {group.typeName && <span className="tag bg-accent/15 text-accent">{group.typeName}</span>}
+              {typeLabel && <span className="tag bg-accent/15 text-accent">{typeLabel}</span>}
               {group.year && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{group.year}</span>}
-              {hg?.score !== undefined && <span className="tag text-muted" title="片源评分">{hg.score.toFixed(1)}</span>}
+              {score !== undefined && <span className="tag text-muted" title="片源评分">{score.toFixed(1)}</span>}
               {showAdultBadge && adult && <span className="tag bg-pink-500/15 text-pink-600 dark:text-pink-400">(18+)</span>}
               {/* 单源卡片没有展开列表，画质只能在这里露出；失败态可点重试 */}
               {showQuality && singleKey && (
@@ -163,8 +179,9 @@ export function AggregatedCard({
                 />
               )}
             </div>
-            {!!hg?.tags.length && <p className="truncate text-sm text-muted mb-1" title={hg.tags.join(' · ')}>{hg.tags.slice(0, 3).join(' · ')}</p>}
-            <p className="text-sm text-muted line-clamp-2 mb-2">{group.remarks || '暂无介绍'}</p>
+            {!!tags.length && <p className="truncate text-sm text-muted mb-1" title={tags.join(' · ')}>{tags.slice(0, 3).join(' · ')}</p>}
+            {(synopsis || group.remarks || !showCatalogMetadata) &&
+              <p className="text-sm text-muted line-clamp-2 mb-2">{synopsis || group.remarks || '暂无介绍'}</p>}
           </div>
           <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
             <span className="tag bg-chip text-muted truncate min-w-0 max-w-[80%]">
