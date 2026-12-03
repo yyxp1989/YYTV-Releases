@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
 import { useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -31,8 +31,7 @@ export function AggregatedCard({
   sources,
   showQuality = true,
   showAdultBadge = true,
-  showCatalogMetadata = false,
-  showCast = false,
+  catalogSection,
   ranking,
 }: {
   group: AggregatedGroup;
@@ -41,14 +40,15 @@ export function AggregatedCard({
   sources?: SourceConfig[];
   showQuality?: boolean;
   showAdultBadge?: boolean;
-  showCatalogMetadata?: boolean;
-  showCast?: boolean;
+  catalogSection?: 'movie' | 'anime';
   ranking?: { position: number; metricLabel?: string; metricValue?: number };
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [failedImages, setFailedImages] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const synopsisId = useId();
+  const showCatalogMetadata = !!catalogSection;
   const poster = [group.pic, ...(showCatalogMetadata ? group.items.map(item => item.cmsMetadata?.alternateCover) : [])]
     .find((url): url is string => !!url && !failedImages.includes(url));
 
@@ -62,7 +62,8 @@ export function AggregatedCard({
     .filter(tag => tag !== typeLabel || typeLabel !== '里番') : hg?.tags ?? [];
   const productionCompany = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.productionCompany)?.cmsMetadata?.productionCompany : undefined;
   const synopsis = showCatalogMetadata ? group.items.find(item => item.desc)?.desc : undefined;
-  const actors = showCast ? castNames(group.items.map(item => item.actor || '').join('、')) : [];
+  const previewSynopsis = catalogSection === 'anime' ? synopsis : undefined;
+  const actors = catalogSection === 'movie' ? castNames(group.items.map(item => item.actor || '').join('、')) : [];
   const posterClass = showCatalogMetadata ? 'adult-media-cover' : 'relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip';
 
   const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
@@ -110,6 +111,18 @@ export function AggregatedCard({
     remarksList.length > 0 && remarksList.every((label) => label && label === remarksList[0])
       ? remarksList[0]
       : undefined;
+  const sourceSummary = <>
+    <span className="tag bg-chip text-muted truncate min-w-0 max-w-[80%]">
+      {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
+    </span>
+    {ranking?.metricValue !== undefined && ranking.metricLabel && <span className="text-xs text-muted tabular-nums text-right" title={ranking.metricLabel}>
+      {ranking.metricLabel} {ranking.metricValue.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
+    </span>}
+  </>;
+  const manualSourceButton = multi && (
+    <button type="button" className="btn-ghost btn-sm shrink-0" aria-expanded={expanded}
+      onClick={() => { setExpanded(!expanded); if (!expanded && showQuality) probe(group.items); }}>手动选源</button>
+  );
 
   return (
     <div
@@ -124,7 +137,8 @@ export function AggregatedCard({
           showCatalogMetadata ? 'flex-col' : 'h-full')}
         role="button"
         tabIndex={0}
-        aria-label={`${ranking ? `第 ${ranking.position} 名，` : ''}${group.name}，自动优选播放`}
+        aria-label={`${ranking ? `第 ${ranking.position} 名，` : ''}${group.name}，${showCatalogMetadata ? '查看详情' : '自动优选播放'}`}
+        aria-describedby={previewSynopsis ? synopsisId : undefined}
         onClick={activate}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -149,6 +163,11 @@ export function AggregatedCard({
             <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
+          )}
+          {previewSynopsis && (
+            <div className="adult-media-synopsis">
+              <p id={synopsisId} className="line-clamp-4">{previewSynopsis}</p>
+            </div>
           )}
           {multi && (
             <span className="absolute top-1.5 left-1.5 tag bg-black/70 text-accent font-medium">
@@ -180,16 +199,11 @@ export function AggregatedCard({
               )}
             </div>
             {!!tags.length && <p className="truncate text-sm text-muted mb-1" title={tags.join(' · ')}>{tags.slice(0, 3).join(' · ')}</p>}
-            {(synopsis || group.remarks || !showCatalogMetadata) &&
+            {catalogSection !== 'anime' && (synopsis || group.remarks || !showCatalogMetadata) &&
               <p className="text-sm text-muted line-clamp-2 mb-2">{synopsis || group.remarks || '暂无介绍'}</p>}
           </div>
-          <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
-            <span className="tag bg-chip text-muted truncate min-w-0 max-w-[80%]">
-              {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
-            </span>
-            {ranking?.metricValue !== undefined && ranking.metricLabel && <span className="text-xs text-muted tabular-nums text-right" title={ranking.metricLabel}>
-              {ranking.metricLabel} {ranking.metricValue.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
-            </span>}
+          {!showCatalogMetadata && <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
+            {sourceSummary}
             {multi && (
               <span className="flex items-center gap-1 shrink-0">
                 {/* 收起态先给结论：最高画质比「N 个来源」更影响要不要点开 */}
@@ -216,14 +230,19 @@ export function AggregatedCard({
                 </svg>
               </span>
             )}
-          </div>
+          </div>}
         </div>
       </div>
 
-      {multi && (
+      {showCatalogMetadata ? (
+        <div className="flex items-center justify-between gap-2 border-t border-line px-2.5 py-1.5">
+          {sourceSummary}
+          {manualSourceButton}
+        </div>
+      ) : multi && (
         <div className="border-t border-line px-2.5 py-1.5 flex items-center justify-between text-sm text-faint">
           <span>自动优选清晰流畅的来源</span>
-          <button type="button" className="btn-ghost btn-sm" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); if (!expanded && showQuality) probe(group.items); }}>手动选源</button>
+          {manualSourceButton}
         </div>
       )}
       {multi && expanded && (

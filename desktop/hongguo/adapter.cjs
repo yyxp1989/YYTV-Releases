@@ -13,7 +13,7 @@ const run = promisify(execFile);
 const diskFs = process.versions.electron ? require('original-fs').promises : fs;
 const APP = '红果短剧.app';
 const SIGNER = 'anchor apple generic and identifier "io.github.jackotom.hongguo-drama-mac" and certificate leaf[subject.OU] = "P68PJVP59P"';
-const ADAPTER_REVISION = 64;
+const ADAPTER_REVISION = 65;
 
 function isReservationSessionExpired(value) {
   if (!value || typeof value !== 'object') return false;
@@ -2415,6 +2415,23 @@ async function copyRuntime(source, destination) {
   }
 }
 
+async function pruneEmbeddedRuntime(runtime, pkg) {
+  // The embedded module delegates updates to YYTV.
+  delete pkg.dependencies['electron-updater'];
+  await fs.writeFile(path.join(runtime, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+  await fs.rm(path.join(runtime, 'node_modules/electron-updater'), { recursive: true, force: true });
+  for (const name of ['app-update.js', 'app-update-installer.js']) {
+    await fs.rm(path.join(runtime, 'src/native', name), { force: true });
+  }
+  for (const entry of await fs.readdir(runtime, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const nativeTest = path.relative(runtime, file).startsWith('src/native' + path.sep)
+      && /\.test\.[cm]?js$/.test(entry.name);
+    if (nativeTest || /\.[cm]?js\.map$/.test(entry.name)) await fs.unlink(file);
+  }
+}
+
 async function requireArm64(app) {
   const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', path.join(app, 'Contents/Info.plist')]);
   const executable = stdout.trim();
@@ -2570,6 +2587,7 @@ async function adaptOfficialZip(zip, output, source, { extractRuntime = copyRunt
     await fs.writeFile(path.join(runtime, 'src/native/yytv-public-recommendations.cjs'),
       await fs.readFile(path.join(__dirname, 'public-recommendations.cjs')));
     await fs.writeFile(path.join(runtime, 'src/native/yytv-session.cjs'), 'module.exports = {};\n');
+    await pruneEmbeddedRuntime(runtime, pkg);
     await fs.cp(path.join(resources, 'bin'), path.join(output, 'bin'), { recursive: true });
     for (const name of ['LICENSE.txt', 'NOTICE.txt', 'THIRD-PARTY-NOTICES.md']) {
       const candidates = [path.join(resources, name), path.join(app, 'Contents', name), path.join(app, name)];

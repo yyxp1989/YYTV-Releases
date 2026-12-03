@@ -32,7 +32,7 @@ const SECTIONS = [
 ] as const;
 type CatalogEntry = { group: AggregatedGroup; rank?: number; metricValue?: number };
 type AdultRank = HgRankingKind | 'views';
-const DEFAULT_SHORT_RANK = 'recommend';
+const DEFAULT_SHORT_RANK = 'hot';
 const MEDIA_PRELOAD_DELAY_MS = 1500;
 
 export default function AdultPage() {
@@ -197,7 +197,7 @@ function AdultLibrary({ query, actor, section, rank, viewSource, onSection, onRa
   const failures = views ? viewCatalog.data?.failures : rank ? undefined : query ? search.data?.failures.length : catalog.data?.pages.at(-1)?.failures.length;
   const cards = visibleGroups.map(({ group, rank: position, metricValue }) => <AggregatedCard key={group.key}
     group={{ ...group, items: uniqueAdultPlaybacks(group.items) }} sources={sources} showQuality={false} showAdultBadge={false}
-    showCatalogMetadata={mediaSection} showCast={section === 'movie'}
+    catalogSection={section === 'short' ? undefined : section}
     ranking={position === undefined ? undefined : { position, metricValue, metricLabel: views ? '浏览量' : selectedRanking?.metric }}
     onOpen={(item, candidates, manual) => setSelection({ item, candidates, manual })} />);
   return <>
@@ -229,15 +229,23 @@ function AdultLibrary({ query, actor, section, rank, viewSource, onSection, onRa
       : active.isPending ? <LoadingState label={rank ? '正在读取榜单…' : query ? '正在搜索片库…' : '正在读取片库…'} />
       : active.isError && !active.data ? <EmptyState title={rank ? '榜单暂时无法加载' : '片库暂时无法加载'} action={<button type="button" className="btn-ghost" onClick={() => void active.refetch()}>重试</button>} />
       : <>
-        {views && viewCatalog.data && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
-          {boardSources.length > 1 ? <label className="flex items-center gap-2">榜单来源
-            <select className="input adult-tag-filter" value={boardSource?.key ?? ''} onChange={event => onRank('views', event.target.value)}>
-              {boardSources.map(source => <option key={source.key} value={source.key}>{source.name}</option>)}
-            </select>
-          </label> : boardSource && <span>榜单来源 · {boardSource.name}</span>}
-          <span>按片源返回的浏览量排序 · 取自片库前 {viewCatalog.data.pages} 页</span>
-          {(viewCatalog.data.incomplete || !!viewCatalog.data.failures) && <button type="button" className="btn-ghost btn-sm"
-            disabled={viewCatalog.isFetching} onClick={() => void viewCatalog.refetch()}>{viewCatalog.isFetching ? '正在补查…' : '补查榜单'}</button>}
+        {views && viewCatalog.data && <div className="mb-3 grid gap-1.5 text-sm text-muted">
+          {boardSources.length > 1 && <div className="adult-rank-source-switcher">
+            <span className="shrink-0" aria-hidden="true">榜单来源</span>
+            <div className="adult-rank-source-options" role="group" aria-label="榜单来源">
+              {boardSources.map(source => {
+                const selected = source.key === boardSource?.key;
+                return <button key={source.key} type="button" className="btn-ghost" title={source.name}
+                  aria-pressed={selected} onClick={() => { if (!selected) onRank('views', source.key); }}>{source.name}</button>;
+              })}
+            </div>
+          </div>}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {boardSources.length === 1 && boardSource && <span>榜单来源 · {boardSource.name}</span>}
+            <span>按片源返回的浏览量排序 · 取自片库前 {viewCatalog.data.pages} 页</span>
+            {(viewCatalog.data.incomplete || !!viewCatalog.data.failures) && <button type="button" className="btn-ghost btn-sm"
+              disabled={viewCatalog.isFetching} onClick={() => void viewCatalog.refetch()}>{viewCatalog.isFetching ? '正在补查…' : '补查榜单'}</button>}
+          </div>
         </div>}
         {failures ? <p role="status" className="mb-3 text-sm text-muted">{failures} 个源暂未响应</p> : null}
         {cards.length ? mediaSection ? <AdultMasonry>{cards}</AdultMasonry> : <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{cards}</div>
