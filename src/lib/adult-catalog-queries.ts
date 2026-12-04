@@ -7,12 +7,12 @@ import type { SearchResponse, SourceConfig } from './types';
 export const ADULT_CATALOG_TTL_MS = 120 * 60_000;
 const CATALOG_KEY = 'adult-catalog';
 
-export function adultCatalogOptions(sources: SourceConfig[], section: AdultSection) {
-  const queryKey = [CATALOG_KEY, sources, section] as const;
+export function adultCatalogOptions(sources: SourceConfig[], section: AdultSection, hgTag?: string) {
+  const queryKey = [CATALOG_KEY, sources, section, hgTag] as const;
   return infiniteQueryOptions<SearchResponse, Error, InfiniteData<SearchResponse, number>, typeof queryKey, number>({
     queryKey,
     initialPageParam: 1,
-    queryFn: ({ pageParam, signal }) => api.adultCatalog(sources, pageParam, signal, section),
+    queryFn: ({ pageParam, signal }) => api.adultCatalog(sources, pageParam, signal, section, hgTag),
     getNextPageParam: (page, _pages, index) => page.hasMore && !page.failures.length ? index + 1 : undefined,
     staleTime: ADULT_CATALOG_TTL_MS,
     gcTime: ADULT_CATALOG_TTL_MS,

@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { adultTagAliasKey, adultTagKey, adultTagSearchKeys, displayAdultTags } from '@/lib/adult-catalog';
+import { simplifyAdultTag } from '@/lib/javdb-tag-directory';
 import { lockBodyScroll } from '@/lib/body-scroll-lock';
 import { defaultAdultContentFilters, type AdultContentFilters } from '@/lib/adult-content-filters';
 import type { HgTagGroup } from '@/lib/types';
@@ -17,19 +19,21 @@ export function AdultFilterSettings({ filters, groups, discoveredTags, loadingTa
 }) {
   const panel = useRef<HTMLElement>(null);
   const [keywords, setKeywords] = useState(filters.keywords.join('\n'));
-  const [blockedTags, setBlockedTags] = useState<string[]>(filters.tags);
+  const [blockedTags, setBlockedTags] = useState(() => displayAdultTags(filters.tags));
   const [tagQuery, setTagQuery] = useState('');
 
   useFocusTrap(true, panel);
   useEffect(() => lockBodyScroll(), []);
 
-  const listedTags = new Set(groups.flatMap(group => group.tags));
-  const unlisted = [...new Set([...defaultAdultContentFilters().tags, ...discoveredTags, ...blockedTags])].filter(tag => !listedTags.has(tag));
-  const tagGroups = unlisted.length ? [...groups, { name: '其他片目标签', tags: unlisted }] : groups;
-  const search = tagQuery.trim().toLowerCase();
-  const visibleGroups = tagGroups.map(group => ({ ...group, tags: group.tags.filter(tag => tag.toLowerCase().includes(search)) }))
+  const namedGroups = groups.map(group => ({ ...group, tags: displayAdultTags(group.tags) }));
+  const listedTags = new Set(namedGroups.flatMap(group => group.tags.map(adultTagAliasKey)));
+  const unlisted = displayAdultTags([...defaultAdultContentFilters().tags, ...discoveredTags, ...blockedTags])
+    .filter(tag => !listedTags.has(adultTagAliasKey(tag)));
+  const tagGroups = unlisted.length ? [...namedGroups, { name: '其他片目标签', tags: unlisted }] : namedGroups;
+  const search = adultTagKey(simplifyAdultTag(tagQuery));
+  const visibleGroups = tagGroups.map(group => ({ ...group, tags: group.tags.filter(tag => adultTagSearchKeys(tag).some(key => key.includes(search))) }))
     .filter(group => group.tags.length > 0);
-  const selected = new Set(blockedTags);
+  const selected = new Set(blockedTags.map(adultTagAliasKey));
 
   return <div className="cache-modal-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={panel} role="dialog" aria-modal="true" aria-labelledby="adult-filter-title" tabIndex={-1} className="cache-modal adult-filter-modal"
@@ -56,9 +60,9 @@ export function AdultFilterSettings({ filters, groups, discoveredTags, loadingTa
           {visibleGroups.map(group => <div key={group.name} className="adult-filter-tag-group">
             <h3>{group.name}</h3>
             <div>{group.tags.map(tag => <label key={tag} className="adult-filter-tag">
-              <input type="checkbox" checked={selected.has(tag)} onChange={event => {
+              <input type="checkbox" checked={selected.has(adultTagAliasKey(tag))} onChange={event => {
                 const checked = event.target.checked;
-                setBlockedTags(tags => checked ? [...tags, tag] : tags.filter(value => value !== tag));
+                setBlockedTags(tags => checked ? [...tags, tag] : tags.filter(value => adultTagAliasKey(value) !== adultTagAliasKey(tag)));
               }} />
               <span>{tag}</span>
             </label>)}</div>

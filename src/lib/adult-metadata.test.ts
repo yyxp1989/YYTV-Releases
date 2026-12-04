@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, expect, it, vi } from 'vitest';
-import { adultItemId, adultLibrary, adultMetadataBinding, canAutoBindAdultMetadata, listAdultMetadataBindings, saveAutoAdultMetadata } from './adult-library';
+import { adultItemId, adultLibrary, adultMetadataBinding, adultMetadataReplacementJobs, canAutoBindAdultMetadata, filmTagLookupNumber, listAdultMetadataBindings, replaceAdultMetadata, saveAutoAdultMetadata, saveFilmTags } from './adult-library';
 import { adultMetadataRequestFor, applyAdultMetadata, H_ANIME_METADATA_RULES, H_MOVIE_METADATA_RULES, needsAdultMetadata, type AdultMetadataCandidate, type AdultMetadataRecord } from './adult-metadata';
 import { fuzzyAnimeTitleScore, metadataTitleKeys, pickAdultMetadata, pickAnimeMainTitle, titleVariants } from './adult-metadata-match';
 import { movieNumber, movieTitleWithoutNumber } from './adult-movie-number';
@@ -53,15 +53,16 @@ it('matches a title-only anime after script conversion and keeps sequel and cut 
   expect(pickAdultMetadata([{ ...anime, year: '2001' }, { ...anime, id: 'other', year: '2002' }], { title: '学园物语', year: '2001' })?.id).toBe(anime.id);
 });
 
-it('adds missing anime presentation fields and applies enriched tags to H filters', () => {
+it('adds missing anime presentation fields and prefers verified tags in H filters', () => {
   const original = { ...item, desc: '源里的简介', cmsMetadata: { catalogNumber: 'XY-123', productionCompany: '源制作方', tags: ['幻想', '剧情'] } };
   expect(needsAdultMetadata('anime', original)).toBe(true);
   const supplemented = applyAdultMetadata(original, { ...match, provider: 'anime-offline' });
   expect(supplemented).toMatchObject({
     ...item, desc: original.desc, pic: match.cover, actor: '示例演员',
-    cmsMetadata: { productionCompany: '源制作方', tags: ['幻想', '剧情', '已屏蔽'] },
+    cmsMetadata: { productionCompany: '源制作方', tags: ['幻想', '已屏蔽'] },
   });
   expect(adultContentMatcher({ keywords: [], tags: ['已屏蔽'] })(supplemented)).toBe(true);
+  expect(adultContentMatcher({ keywords: [], tags: ['剧情'] })(supplemented)).toBe(false);
 });
 
 it('prefers verified film identity fields and preserves the source item and missing-value fallbacks', () => {
@@ -261,4 +262,95 @@ it('reopens saved movie and anime bindings without source settings or a database
   expect(movies.find(record => record.item.vodId === item.vodId)?.item).toEqual(item);
   expect(movies.find(record => record.item.vodId === legacy.vodId)?.item).toMatchObject({ name: match.title, sourceUrl: 'https://example.test/api', hSection: 'movie' });
   expect(await listAdultMetadataBindings('anime')).toMatchObject([{ match: anime, item }]);
+});
+
+it('fills only tags from one JavDB detail with the exact film number', async () => {
+  const card = (number: string, href: string) => `<a class="box" href="${href}"><div class="video-title"><strong>${number}</strong> 样例</div></a>`;
+  const detail = (number: string) => `<div class="panel-block"><strong>番號:</strong><div class="value">${number}</div></div>
+    <div class="panel-block"><strong>類別:</strong><div class="value"><a>奇幻</a><a>悬疑</a>
+      <a href="/tags?c3=3&c10=1">Glasses</a></div></div>`;
+  const fixture = new Map([
+    ['QX-011', card('QX-011A', '/v/editionA') + card('QX-011', '/v/exact01')],
+    ['QX-012', card('QX-012', '/v/mismatch')],
+    ['QX-013', card('QX-013', '/v/first01') + card('QX-013', '/v/second1')],
+  ]);
+  const paths: string[] = [];
+  vi.mocked(fetchUpstream).mockImplementation(async url => {
+    const parsed = new URL(url);
+    paths.push(parsed.pathname);
+    if (parsed.pathname === '/search') return new Response('<div class="movie-list">' + fixture.get(parsed.searchParams.get('q')!) + '</div>');
+    return new Response(detail(parsed.pathname === '/v/exact01' ? 'QX-11' : 'QX-012A'));
+  });
+  const find = (number: string) => lookupAdultMetadata({ section: 'movie', mode: 'tags', number }, AbortSignal.timeout(8000));
+  const verified = { candidates: [], tags: ['奇幻', '悬疑', '眼镜'], javDbTagKeys: ['censored:c3:3'] };
+  expect(await find('QX-11')).toEqual(verified);
+  expect(await find('QX-11')).toEqual(verified);
+  expect(await find('QX-12')).toEqual({ candidates: [], tags: [] });
+  expect(await find('QX-13')).toEqual({ candidates: [], tags: [] });
+  expect(paths).toEqual(['/search', '/v/exact01', '/search', '/v/mismatch', '/search']);
+  const original = vi.mocked(fetchUpstream).getMockImplementation()!;
+  vi.mocked(fetchUpstream).mockImplementation(async (url, options) => {
+    const response = await original(url, options);
+    return new Response('<h2 class="title"><strong class="current-title">核对过的影片标题</strong></h2>' + await response.text());
+  });
+  expect(await lookupAdultMetadata({ section: 'movie', mode: 'replace', provider: 'javdb', number: 'QX-11' },
+    AbortSignal.timeout(5500))).toMatchObject({ matched: { title: '核对过的影片标题',
+    provider: 'javdb', number: 'QX-11', tags: ['奇幻', '悬疑', '眼镜'] } });
+}, 9000);
+
+it('replaces only the batch source, preserving mirrors and rejecting changed bindings', async () => {
+  await adultLibrary.open();
+  const first = adultMetadataBinding('movie', item, match, 'manual');
+  const mirror = adultMetadataBinding('movie', { ...item, sourceUrl: 'https://mirror.example' }, match, 'auto');
+  const other = adultMetadataBinding('movie', { ...item, vodId: 'other' }, { ...match, provider: 'javdb' }, 'auto');
+  await adultLibrary.metadata.bulkPut([first, mirror, other]);
+  const jobs = adultMetadataReplacementJobs('movie', [first, mirror, other], 'jav321', 'javdb');
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0].rows).toEqual([first, mirror]);
+  const updated = { ...match, id: 'javdb:chosen', provider: 'javdb' as const, tags: ['奇幻'] };
+  expect(await replaceAdultMetadata(jobs[0], { ...updated, number: 'XY-124' })).toBe(false);
+  await adultLibrary.metadata.put({ id: mirror.id, state: 'unbound' });
+  expect(await replaceAdultMetadata(jobs[0], updated)).toBe(true);
+  expect(await adultLibrary.metadata.get(first.id)).toMatchObject({ item, method: 'manual', match: updated });
+  expect(await adultLibrary.metadata.get(mirror.id)).toEqual({ id: mirror.id, state: 'unbound' });
+  expect(await adultLibrary.metadata.get(other.id)).toEqual(other);
+});
+
+it('updates only matching bindings and keeps a negative or deferred tag lookup on the bound row', async () => {
+  await adultLibrary.open();
+  const source = { ...item, pic: 'https://example.test/source.jpg', cmsMetadata: { tags: ['片源标签'] } };
+  const original = adultMetadataBinding('movie', source, { ...match, tags: [] }, 'manual');
+  const mirror = adultMetadataBinding('movie', { ...source, sourceUrl: 'https://example.net' }, { ...match, tags: [] }, 'auto');
+  const replaced = adultMetadataBinding('movie', { ...source, vodId: '124' }, { ...match, tags: [] }, 'auto');
+  await adultLibrary.metadata.bulkPut([original, mirror, replaced]);
+  const edited = { ...replaced, updatedAt: replaced.updatedAt + 1 };
+  await adultLibrary.metadata.put(edited);
+  await saveFilmTags([original, mirror, replaced], 'XY-123', ['巨乳', '巨乳'], Date.now(), ['censored:c4:17']);
+  for (const row of [original, mirror]) {
+    expect(await adultLibrary.metadata.get(row.id)).toEqual({
+      ...row, match: { ...row.match, tags: ['巨乳'], tagSource: 'JavDB', javDbTagKeys: ['censored:c4:17'] }, tagLookup: { checked: true },
+    });
+  }
+  expect(await adultLibrary.metadata.get(replaced.id)).toEqual(edited);
+
+  const now = Date.now();
+  await saveFilmTags([edited], 'XY-123', null, now);
+  const deferred = await adultLibrary.metadata.get(edited.id);
+  if (deferred?.state !== 'bound') throw new Error('绑定丢失');
+  expect(filmTagLookupNumber(deferred, now)).toBeUndefined();
+  expect(filmTagLookupNumber(deferred, now + 60 * 60_000)).toBe('XY-123');
+  await saveFilmTags([deferred], 'XY-123', [], now + 60 * 60_000);
+  const checked = await adultLibrary.metadata.get(edited.id);
+  if (checked?.state !== 'bound') throw new Error('绑定丢失');
+  expect(checked.tagLookup).toEqual({ checked: true });
+  expect(filmTagLookupNumber(checked, now + 2 * 60 * 60_000)).toBeUndefined();
+});
+
+it('backs off after JavDB rejects a request rather than treating it as an empty result', async () => {
+  const upstream = vi.mocked(fetchUpstream);
+  upstream.mockClear().mockResolvedValue(new Response('Forbidden', { status: 403 }));
+  const query = (number: string) => lookupAdultMetadata({ section: 'movie', mode: 'tags', number }, AbortSignal.timeout(6500));
+  await expect(query('QX-95')).rejects.toThrow('HTTP 403');
+  await expect(query('QX-96')).rejects.toThrow('JavDB 暂不可用');
+  expect(upstream).toHaveBeenCalledTimes(1);
 });

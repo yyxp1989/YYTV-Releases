@@ -26,6 +26,9 @@ export async function POST(req: Request) {
     if (groups.length) setCache(cacheKey, groups, 10 * 60_000);
     return groups;
   }));
+  if (responses.length && responses.every(response => response.status === 'rejected')) {
+    return jsonError('短剧标签暂时无法加载', 502);
+  }
   const groups = new Map<string, Set<string>>();
   const seen = new Set<string>();
   for (const response of responses) {

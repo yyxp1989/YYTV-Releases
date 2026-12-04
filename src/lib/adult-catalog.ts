@@ -1,4 +1,7 @@
+import { adultTagKey, javDbTagAliases, javDbTagByKey, javDbTagGroupsFor, javDbTagLabel, simplifyAdultTag } from './javdb-tag-directory';
 import type { SearchResultItem } from './types';
+
+export { adultTagKey };
 
 export type AdultSection = 'short' | 'movie' | 'anime';
 export type AdultMediaSection = Extract<AdultSection, 'movie' | 'anime'>;
@@ -35,7 +38,100 @@ export function hSectionOfCategory(name: string): AdultMediaSection | undefined 
 
 export const hasAdultCatalogMetadata = (section: AdultSection | undefined): section is AdultMediaSection => section === 'movie' || section === 'anime';
 
-export const adultTagKey = (tag: string) => tag.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+export const isHgCatalogTag = (tag: string) =>
+  tag.length > 0 && tag.length <= 80 && !/[/\\\p{Cc}]/u.test(tag) && !/^\.{1,2}$/.test(tag);
+
+const adultTagAliases = new Map<string, { label: string; keys: string[] }>();
+for (const [label, ...aliases] of [
+  ['人妻', '已婚妇女', 'hitozuma', 'married woman', 'married women'],
+  ['家庭主妇', '家庭主婦', 'housewife', 'housewives'],
+  ['熟女', 'milf', '熟女系'],
+  ['巨乳', 'big breasts', 'large breasts', 'kyonyuu', 'kyonyū', 'でか乳'],
+  ['超乳', 'huge breasts', 'chounyuu', 'chōnyū', '爆乳'],
+  ['奇幻', 'fantasy', 'ファンタジー'],
+  ['科幻', 'sci-fi', 'science fiction', 'サイエンスフィクション'],
+  ['冒险', '冒險', 'adventure', '冒険'],
+  ['校园', '校園', 'school life', '学園', '學園'],
+  ['职场', '職場', 'workplace'],
+  ['悬疑', '懸疑', 'mystery', 'ミステリー'],
+  ['喜剧', '喜劇', 'comedy', 'コメディ'],
+  ['恐怖', 'horror', 'ホラー'],
+  ['恋爱', '戀愛', 'romance', '恋愛'],
+  ['中文字幕', 'Chinese subtitles'],
+  ['乱伦', '亂倫', 'incest'],
+  ['里番', '裏番', '里番动漫', 'hentai'],
+  ['成人向', 'adult audience only'],
+  ['洗脑', '洗脳', 'brainwashing'],
+  ['眼镜', '眼鏡', 'メガネ', 'めがね'],
+  ['水手服', 'セーラー服'],
+  ['女仆', '女僕', 'メイド'],
+  ['护士', '護士', 'ナース', '看護師'],
+  ['御宅族', 'オタク', 'おたく'],
+  ['角色扮演', 'コスプレ', 'cosplay'],
+]) {
+  const keys = [...new Set([label, ...aliases].flatMap(value => [adultTagKey(value), adultTagKey(simplifyAdultTag(value))]))];
+  const entry = { label, keys };
+  for (const key of entry.keys) adultTagAliases.set(key, entry);
+}
+
+function localizedAdultTag(tag: string) {
+  const label = simplifyAdultTag(tag);
+  const manual = adultTagAliases.get(adultTagKey(label));
+  if (manual) return manual.label;
+  const official = javDbTagLabel(label);
+  return official ? adultTagAliases.get(adultTagKey(official))?.label ?? official : label;
+}
+
+export function adultTagAliasKey(tag: string): string {
+  return adultTagKey(localizedAdultTag(tag));
+}
+
+export function adultTagSearchKeys(tag: string): readonly string[] {
+  const key = adultTagAliasKey(tag);
+  const manualKeys = adultTagAliases.get(key)?.keys ?? [];
+  return [...new Set([adultTagKey(tag), key, ...manualKeys, ...javDbTagAliases(tag), ...javDbTagAliases(key)])];
+}
+
+export function displayAdultTags(tags: string[]): string[] {
+  return uniqueAdultTags(tags.map(localizedAdultTag));
+}
+
+const mediaTagGroupOrder = ['主题', '角色', '服装', '体型', '行为', '玩法', '类别', '地点', '标签', '其他'];
+const commonGenreTags = new Set(['奇幻', '科幻', '冒险', '校园', '职场', '悬疑', '喜剧', '恐怖', '恋爱']);
+const formatTags = new Set(['里番', '成人向', '中文字幕']);
+
+export function adultMediaTagGroups(section: AdultMediaSection, tags: string[], javDbKeys: string[]) {
+  const verified = new Map<string, Set<string>>();
+  for (const id of javDbKeys) {
+    const tag = javDbTagByKey(id);
+    if (!tag || tag.section !== section) continue;
+    const key = adultTagAliasKey(tag.label);
+    const groups = verified.get(key) ?? new Set<string>();
+    groups.add(tag.group);
+    verified.set(key, groups);
+  }
+  const result = new Map<string, string[]>();
+  for (const tag of displayAdultTags(tags)) {
+    const key = adultTagAliasKey(tag);
+    const groups = verified.get(key) ?? new Set(adultTagSearchKeys(tag).flatMap(alias => javDbTagGroupsFor(alias, section)));
+    const specific = [...groups].filter(group => group !== '标签' && group !== '其他');
+    const group = groups.size === 1 ? groups.values().next().value : specific.length === 1 ? specific[0] : undefined;
+    const name = group ?? (commonGenreTags.has(tag) ? '主题' : formatTags.has(tag) ? '类别' : '其他');
+    const entries = result.get(name) ?? [];
+    entries.push(tag);
+    result.set(name, entries);
+  }
+  return mediaTagGroupOrder.flatMap(name => {
+    const tags = result.get(name);
+    return tags ? [{ name, tags: tags.sort((a, b) => a.localeCompare(b, 'zh-CN')) }] : [];
+  });
+}
+
+export function matchesAdultCatalogTags(tags: string[], selected: readonly string[]): boolean {
+  if (!selected.length) return true;
+  const keys = new Set(tags.map(adultTagAliasKey));
+  return selected.every(tag => keys.has(adultTagAliasKey(tag)));
+}
 
 export function uniqueAdultTags(tags: string[]): string[] {
   const unique = new Map<string, string>();

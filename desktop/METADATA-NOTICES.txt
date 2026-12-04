@@ -2,7 +2,8 @@ H catalogue metadata
 
 JAV321 lookup adapts the request and selectors from OpenAver.
 https://github.com/slive777/OpenAver
-JavDB public search is used to resolve film titles to release identifiers.
+JavDB public pages resolve film titles to release identifiers and supplement missing tags for exact identifier matches.
+The offline JavDB tag directory records filter groups, identifiers and localized labels from its catalogue pages.
 
 MIT License
 

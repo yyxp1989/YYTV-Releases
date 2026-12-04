@@ -1,16 +1,28 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { H_METADATA_QUERY_LIMIT, type AdultMetadataRequest } from '@/lib/adult-metadata';
+import { adultMyAnimeListId, adultOfflineAnimeId, H_METADATA_QUERY_LIMIT, type AdultMetadataRequest } from '@/lib/adult-metadata';
 import { lookupAdultMetadata } from '@/lib/adult-metadata-providers';
+import { movieNumber, movieNumberQuery } from '@/lib/adult-movie-number';
 
 export const runtime = 'nodejs';
 
 function readRequest(value: unknown): AdultMetadataRequest | undefined {
   if (!value || typeof value !== 'object') return;
-  const { section, mode, title, alias, number, year, episodes, id } = value as Record<string, unknown>;
+  const { section, mode, title, alias, number, year, episodes, id, provider } = value as Record<string, unknown>;
   if (section !== 'movie' && section !== 'anime') return;
-  if (mode === 'expand') {
-    if (section === 'anime' && typeof id === 'string' && /^anime-offline:[a-z0-9.\/-]{1,140}$/i.test(id)) return { section, mode, id };
+  if (mode === 'tags' || (mode === 'replace' && section === 'movie')) {
+    const identity = section === 'movie' && typeof number === 'string' && number.length <= 48 ? movieNumber(movieNumberQuery(number)) : undefined;
+    if (!identity || identity !== number) return;
+    if (mode === 'tags') return { section: 'movie', mode, number: identity };
+    if (provider === 'jav321' || provider === 'javdb') return { section: 'movie', mode, provider, number: identity };
+    return;
+  }
+  if (mode === 'expand' || mode === 'replace') {
+    if (section !== 'anime' || typeof id !== 'string' || !adultOfflineAnimeId.test(id)) return;
+    if (mode === 'expand') return { section, mode, id };
+    if (provider === 'anime-offline' || (provider === 'myanimelist' && adultMyAnimeListId.test(id))) {
+      return { section, mode, provider, id };
+    }
     return;
   }
   if (typeof title !== 'string' || !title.trim() || title.length > H_METADATA_QUERY_LIMIT) return;

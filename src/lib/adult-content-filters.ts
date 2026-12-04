@@ -1,4 +1,5 @@
-import { adultItemTags, adultTagKey } from './adult-catalog';
+import { adultItemTags, adultTagAliasKey, adultTagKey, adultTagSearchKeys } from './adult-catalog';
+import { simplifyAdultTag } from './javdb-tag-directory';
 import type { SearchResultItem } from './types';
 
 export interface AdultContentFilters { keywords: string[]; tags: string[] }
@@ -9,13 +10,13 @@ export function defaultAdultContentFilters(): AdultContentFilters {
   return { keywords: [], tags: ['母子', '父女', ...addedDefaultTags] };
 }
 
-function filterTerms(values: unknown, limit: number): string[] {
+function filterTerms(values: unknown, limit: number, getKey = adultTagKey): string[] {
   if (!Array.isArray(values)) return [];
   const terms = new Map<string, string>();
   for (const value of values) {
     if (typeof value !== 'string') continue;
     const term = value.trim().slice(0, 80);
-    const key = adultTagKey(term);
+    const key = getKey(term);
     if (!key || terms.has(key)) continue;
     terms.set(key, term);
     if (terms.size >= limit) break;
@@ -25,7 +26,7 @@ function filterTerms(values: unknown, limit: number): string[] {
 
 export function normalizeAdultContentFilters(value: unknown): AdultContentFilters {
   const filters = value && typeof value === 'object' ? value as Partial<AdultContentFilters> : {};
-  return { keywords: filterTerms(filters.keywords, 100), tags: filterTerms(filters.tags, 500) };
+  return { keywords: filterTerms(filters.keywords, 100), tags: filterTerms(filters.tags, 500, adultTagAliasKey) };
 }
 
 export function restoreAdultContentFilters(value: unknown): AdultContentFilters {
@@ -33,17 +34,17 @@ export function restoreAdultContentFilters(value: unknown): AdultContentFilters 
   const saved = value && typeof value === 'object' ? value as { presetVersion?: unknown; presetApplied?: unknown } : undefined;
   if (saved?.presetVersion === ADULT_FILTER_PRESET_VERSION) return filters;
   if (saved?.presetApplied !== true && !filters.keywords.length && !filters.tags.length) return defaultAdultContentFilters();
-  return { ...filters, tags: filterTerms([...addedDefaultTags, ...filters.tags], 500) };
+  return { ...filters, tags: filterTerms([...addedDefaultTags, ...filters.tags], 500, adultTagAliasKey) };
 }
 
 export function adultContentMatcher(filters: AdultContentFilters) {
-  const keywords = filters.keywords.map(adultTagKey);
-  const blockedTags = new Set(filters.tags.map(adultTagKey));
+  const keywords = filters.keywords.map(keyword => adultTagKey(simplifyAdultTag(keyword)));
+  const blockedTags = new Set(filters.tags.map(adultTagAliasKey));
   return (item: SearchResultItem): boolean => {
-    const tags = adultItemTags(item).map(adultTagKey);
-    if (blockedTags.size && tags.some(tag => blockedTags.has(tag))) return true;
+    const tags = adultItemTags(item);
+    if (blockedTags.size && tags.some(tag => blockedTags.has(adultTagAliasKey(tag)))) return true;
     if (!keywords.length) return false;
-    const fields = [adultTagKey(item.name), ...tags];
+    const fields = [adultTagKey(simplifyAdultTag(item.name)), ...tags.flatMap(adultTagSearchKeys)];
     return keywords.some(keyword => fields.some(text => text.includes(keyword)));
   };
 }

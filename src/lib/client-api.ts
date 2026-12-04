@@ -166,10 +166,10 @@ export const api = {
     return searchStream(wd, sources, filterAdult, onSource, signal, kind, includeBackups, hSection, opts?.castOnly);
   },
 
-  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal, hSection?: AdultSection) =>
+  adultCatalog: (sources: SourceConfig[], page: number, signal?: AbortSignal, hSection?: AdultSection, hgTag?: string) =>
     request<SearchResponse>('/api/search', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page, hSection }), signal,
+      body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page, hSection, hgTag }), signal,
     }),
 
   adultMetadata: (input: import('./adult-metadata').AdultMetadataRequest, signal?: AbortSignal) =>

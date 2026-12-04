@@ -11,16 +11,17 @@ import { catalogYear } from './catalog';
 import { plainSynopsis } from './synopsis';
 import { animeMainTitleKey, fuzzyAnimeTitleScore, metadataAgrees, metadataTitleKeys, pickAdultMetadata, pickAnimeMainTitle, titleVariants } from './adult-metadata-match';
 import { movieNumber, movieNumberQuery, movieTitleWithoutNumber, resolveMovieNumber } from './adult-movie-number';
-import type { AdultMetadataCandidate, AdultMetadataRequest, AdultMetadataResult } from './adult-metadata';
+import { javDbTagFromLink } from './javdb-tag-directory';
+import type { AdultMetadataCandidate, AdultMetadataReplaceRequest, AdultMetadataRequest, AdultMetadataResult } from './adult-metadata';
 
 const FILM_ORIGIN = 'https://www.jav321.com';
-const FILM_TITLE_SEARCH = 'https://javdb.com/search';
+const JAVDB_ORIGIN = 'https://javdb.com';
 const ANIME_INDEX = 'https://github.com/manami-project/anime-offline-database/releases/latest/download/anime-offline-database.jsonl.zst';
 const ANIME_TTL = 7 * 24 * 60 * 60_000;
 const ANIME_LIMIT = 12 * 1024 * 1024;
 const FILM_LIMIT = 1024 * 1024;
 const FILM_QUERY_TTL = 12 * 60_000;
-const TITLE_SEARCH_BACKOFF = 5 * 60_000;
+const JAVDB_BACKOFF_MS = 5 * 60_000;
 
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -110,7 +111,8 @@ export function parseJav321Metadata(html: string, pathId?: string): AdultMetadat
 }
 
 let nextFilmRequest = 0;
-let titleSearchRetryAt = 0;
+let nextJavDbRequest = 0;
+let javDbRetryAt = 0;
 
 async function filmPage(route: string, signal: AbortSignal, terms?: string) {
   const start = Math.max(Date.now(), nextFilmRequest);
@@ -147,21 +149,93 @@ export function parseFilmTitleResults(html: string) {
   return [...results.values()];
 }
 
-async function filmByTitle(terms: string, auto: boolean, signal: AbortSignal) {
-  if (titleSearchRetryAt > Date.now()) throw new Error('影片名称查询暂不可用');
-  // This public search only supplies candidate identifiers. Recheck the edition at the metadata source.
-  const response = await fetchUpstream(FILM_TITLE_SEARCH + '?' + new URLSearchParams({ q: terms, f: 'all' }), {
+async function javDbPage(route: string, signal: AbortSignal) {
+  const now = Date.now();
+  const start = Math.max(now, nextJavDbRequest);
+  if (javDbRetryAt > now || start - now > 10_000) throw new Error('JavDB 暂不可用');
+  nextJavDbRequest = start + 1000;
+  if (start > now) await delay(start - now, undefined, { signal });
+  if (javDbRetryAt > Date.now()) throw new Error('JavDB 暂不可用');
+  const url = new URL(route, JAVDB_ORIGIN);
+  const response = await fetchUpstream(url.href, {
     timeoutMs: 6500, signal,
+    headers: { Accept: 'text/html' },
     headersForUrl: (target, headers) => {
-      if (target.split('?')[0] !== FILM_TITLE_SEARCH) {
-        titleSearchRetryAt = Date.now() + TITLE_SEARCH_BACKOFF;
-        throw new Error('影片名称查询暂不可用');
+      const destination = new URL(target);
+      if (destination.origin !== JAVDB_ORIGIN || destination.pathname !== url.pathname) {
+        javDbRetryAt = Date.now() + JAVDB_BACKOFF_MS;
+        throw new Error('JavDB 跳转到其他页面');
       }
       return headers;
     },
   });
-  if ([401, 403, 429].includes(response.status)) titleSearchRetryAt = Date.now() + TITLE_SEARCH_BACKOFF;
-  const rows = parseFilmTitleResults((await readBytes(response, FILM_LIMIT)).toString('utf8'));
+  if ([401, 403, 429].includes(response.status)) javDbRetryAt = Date.now() + JAVDB_BACKOFF_MS;
+  return (await readBytes(response, FILM_LIMIT)).toString('utf8');
+}
+
+const javDbSearch = (terms: string, signal: AbortSignal) =>
+  javDbPage('/search?' + new URLSearchParams({ q: terms, f: 'all' }), signal);
+
+const javDbNumber = (value: string) => movieNumber(movieNumberQuery(value.trim()));
+
+type FilmTags = { tags: string[]; javDbTagKeys?: string[] };
+
+async function readJavDbFilm(number: string, signal: AbortSignal): Promise<FilmTags & { matched?: AdultMetadataCandidate }> {
+  const search = load(await javDbSearch(movieNumberQuery(number), signal));
+  const paths = new Set<string>();
+  for (const card of search('a.box[href^="/v/"]').toArray()) {
+    const href = search(card).attr('href') ?? '';
+    if (/^\/v\/[a-z0-9_-]{3,32}$/i.test(href) && javDbNumber(search(card).find('.video-title strong').first().text()) === number) {
+      paths.add(href);
+    }
+  }
+  if (!paths.size && !search('.movie-list, .empty-message').length) throw new Error('JavDB 未返回影片列表');
+  const [path] = paths;
+  if (paths.size !== 1) return { tags: [] };
+  const detail = load(await javDbPage(path, signal));
+  const blocks = detail('.panel-block').toArray();
+  const label = (node: typeof blocks[number]) => detail(node).find('strong').first().text().trim().replace(/[:：]$/, '');
+  const field = (names: RegExp) => {
+    const block = blocks.find(node => names.test(label(node)));
+    return detail(block ? [block] : []).find('.value').first();
+  };
+  const actual = javDbNumber(field(/^(?:番號|番号|識別碼|识别码|品番|ID)$/i).text());
+  if (!actual) throw new Error('JavDB 未返回可核对的影片详情');
+  if (actual !== number) return { tags: [] };
+  const links = field(/^(?:類別|类别|標籤|标签|Tags?|Genres?)$/i).find('a').slice(0, 30).toArray();
+  const matches = links.map(node => javDbTagFromLink(detail(node).attr('href')));
+  const tags = texts(links.map((node, index) => matches[index]?.label ?? detail(node).text()));
+  const keys = [...new Set(matches.flatMap(match => match ? [match.key] : []))];
+  const result: FilmTags = { tags, ...(keys.length && { javDbTagKeys: keys }) };
+  const title = shortText(detail('h2.title .current-title').first().text());
+  if (!title) return result;
+  const date = releaseDate(field(/^(?:日期|發行日期|发行日期|Release Date)$/i).text().trim());
+  const minutes = Number(/\d{1,4}/.exec(field(/^(?:時長|时长|Duration|Runtime)$/i).text())?.[0]);
+  const synopsis = plainSynopsis(field(/^(?:簡介|简介|劇情|剧情|Synopsis)$/i).html());
+  const cover = coverUrl(detail('img.video-cover, .video-cover img').first().attr('src') ||
+    detail('meta[property="og:image"]').attr('content'), JAVDB_ORIGIN);
+  return { ...result, matched: {
+    id: 'javdb:' + path.slice(3), provider: 'javdb', number, title, date, year: catalogYear(date), cover, synopsis,
+    studio: shortText(field(/^(?:片商|製作商|制作商|Studio|Maker)$/i).text()),
+    duration: minutes > 0 ? minutes + ' 分钟' : undefined,
+    cast: texts(field(/^(?:演員|演员|Actors?)$/i).find('a').map((_, node) => detail(node).text()).get()),
+    ...result, tagSource: tags.length ? 'JavDB' : undefined,
+  } };
+}
+
+async function findJavDbFilmTags(number: string, signal: AbortSignal): Promise<FilmTags> {
+  const key = 'h-javdb-tags:' + number;
+  const cached = getCache<FilmTags>(key);
+  if (cached) return cached;
+  const { tags, javDbTagKeys } = await readJavDbFilm(number, signal);
+  const result = { tags, ...(javDbTagKeys && { javDbTagKeys }) };
+  setCache(key, result, FILM_QUERY_TTL);
+  return result;
+}
+
+async function filmByTitle(terms: string, auto: boolean, signal: AbortSignal) {
+  // The public title search supplies candidate identifiers that JAV321 independently verifies.
+  const rows = parseFilmTitleResults(await javDbSearch(terms, signal));
   const keys = metadataTitleKeys(terms);
   const possible = rows.filter(row => metadataTitleKeys(row.title).some(title =>
     keys.some(key => title === key || (key.length >= 8 && title.startsWith(key)))));
@@ -326,14 +400,10 @@ function animeIndex() {
 
 let nextAnimeDetailRequest = 0;
 
-async function expandAnime(entry: AnimeEntry, signal: AbortSignal) {
-  const candidate = entry.candidate;
-  if (!entry.malId) return candidate;
-  const key = 'h-anime-detail:' + entry.malId;
-  const cached = getCache<AdultMetadataCandidate>(key);
-  if (cached) return cached;
+async function readMyAnimeList(entry: AnimeEntry, signal: AbortSignal): Promise<AdultMetadataCandidate | undefined> {
+  if (!entry.malId) return;
   const wait = Math.max(0, nextAnimeDetailRequest - Date.now());
-  if (wait > 1200) return candidate;
+  if (wait > 1200) throw new Error('MyAnimeList 暂不可用');
   nextAnimeDetailRequest = Date.now() + wait + 750;
   if (wait) await delay(wait, undefined, { signal });
   try {
@@ -342,26 +412,68 @@ async function expandAnime(entry: AnimeEntry, signal: AbortSignal) {
     });
     const $ = load((await readBytes(response, FILM_LIMIT)).toString('utf8'));
     const canonical = URL.parse($('link[rel=canonical]').attr('href') ?? '');
-    const receivedTitle = $('h1.title-name').first().text();
+    const title = shortText($('h1.title-name').first().text());
     if (canonical?.origin !== 'https://myanimelist.net' || canonical.pathname.split('/')[2] !== entry.malId ||
-        !metadataTitleKeys(receivedTitle).some(key => entry.keys.includes(key))) return candidate;
-    const aired = $('.spaceit_pad').map((_, node) => $(node).text().trim()).get().find(value => /^Aired:/.test(value));
-    const day = /^Aired:\s+([A-Z][a-z]{2} \d{1,2}, \d{4})/.exec(aired ?? '')?.[1];
+        !title || !metadataTitleKeys(title).some(key => entry.keys.includes(key))) return;
+    const rows = $('.spaceit_pad').toArray();
+    const field = (name: string) => {
+      const row = rows.find(node => $(node).find('.dark_text').first().text().trim() === name + ':');
+      return $(row ? [row] : []);
+    };
+    const value = (name: string) => shortText(field(name).text().trim().slice(name.length + 1));
+    const day = /^([A-Z][a-z]{2} \d{1,2}, \d{4})/.exec(value('Aired') ?? '')?.[1];
     const timestamp = day ? Date.parse(day + ' UTC') : NaN;
     const date = Number.isFinite(timestamp) ? new Date(timestamp).toISOString().slice(0, 10) : undefined;
     const synopsis = plainSynopsis($('[itemprop=description]').first().html());
-    const result: AdultMetadataCandidate = { ...candidate, date, year: catalogYear(date) || candidate.year,
-      synopsis, synopsisProvider: synopsis ? 'MyAnimeList' : undefined };
-    setCache(key, result, FILM_QUERY_TTL);
-    return result;
-  } catch {
+    const hours = Number(/(\d+)\s*hr/.exec(value('Duration') ?? '')?.[1] ?? 0);
+    const minutes = hours * 60 + Number(/(\d+)\s*min/.exec(value('Duration') ?? '')?.[1] ?? 0);
+    return { id: entry.candidate.id, provider: 'myanimelist', title, date, year: catalogYear(date), synopsis,
+      synopsisProvider: synopsis ? 'MyAnimeList' : undefined, format: value('Type'), episodes: positive(Number(value('Episodes'))),
+      aliases: texts([value('Japanese'), value('English')].filter(alias => alias !== title)),
+      cover: coverUrl($('meta[property="og:image"]').attr('content'), canonical.origin),
+      studio: shortText(field('Studios').find('a').first().text()),
+      duration: minutes > 0 ? '约 ' + minutes + ' 分钟 / 集' : undefined,
+      tags: texts($('[itemprop=genre]').map((_, node) => $(node).text()).get()),
+    };
+  } catch (error) {
     signal.throwIfAborted();
     nextAnimeDetailRequest = Math.max(nextAnimeDetailRequest, Date.now() + 60_000);
-    return candidate;
+    throw error;
   }
 }
 
+async function expandAnime(entry: AnimeEntry, signal: AbortSignal) {
+  const candidate = entry.candidate;
+  if (!entry.malId) return candidate;
+  const key = 'h-anime-detail:' + entry.malId;
+  const cached = getCache<AdultMetadataCandidate>(key);
+  if (cached) return cached;
+  const details = await readMyAnimeList(entry, signal).catch(() => {
+    signal.throwIfAborted();
+    return undefined;
+  });
+  if (!details) return candidate;
+  const result = { ...candidate, date: details.date, year: details.year || candidate.year,
+    synopsis: details.synopsis, synopsisProvider: details.synopsisProvider };
+  setCache(key, result, FILM_QUERY_TTL);
+  return result;
+}
+
+async function replacementMetadata(input: AdultMetadataReplaceRequest, signal: AbortSignal): Promise<AdultMetadataCandidate | undefined> {
+  if (input.section === 'movie') {
+    if (input.provider === 'javdb') return (await readJavDbFilm(input.number, signal)).matched;
+    const candidates = await searchFilm(movieNumberQuery(input.number), signal, true, input.number);
+    return candidates.find(candidate => candidate.number === input.number);
+  }
+  const entry = (await animeIndex()).find(item => item.candidate.id === input.id);
+  signal.throwIfAborted();
+  if (!entry) return;
+  return input.provider === 'anime-offline' ? entry.candidate : readMyAnimeList(entry, signal);
+}
+
 export async function lookupAdultMetadata(input: AdultMetadataRequest, signal: AbortSignal): Promise<AdultMetadataResult> {
+  if (input.mode === 'replace') return { candidates: [], matched: await replacementMetadata(input, signal) };
+  if (input.mode === 'tags') return { candidates: [], ...await findJavDbFilmTags(input.number, signal) };
   if (input.section === 'anime') {
     const index = await animeIndex();
     signal.throwIfAborted();

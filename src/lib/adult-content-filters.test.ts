@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { adultContentMatcher, normalizeAdultContentFilters, restoreAdultContentFilters } from './adult-content-filters';
-import { adultItemTags, adultSectionOf } from './adult-catalog';
+import { adultItemTags, adultMediaTagGroups, adultSectionOf, adultTagSearchKeys, displayAdultTags, matchesAdultCatalogTags } from './adult-catalog';
 import type { SearchResultItem } from './types';
 
 const item: SearchResultItem = { sourceKey: 'hg', sourceName: '样例源', vodId: '1', name: '样例电影', desc: '一个关于星际探索的故事',
@@ -30,6 +30,41 @@ it('H 影片、动漫和短剧均可按 CMS 题材匹配', () => {
   expect(adultItemTags({ ...cms, typeName: '短剧' })).toEqual(['冒险', 'ＡＢＣ']);
   expect(adultContentMatcher({ keywords: [], tags: ['abc'] })(cms)).toBe(true);
   expect(adultContentMatcher({ keywords: ['险'], tags: [] })(cms)).toBe(true);
+});
+
+it('中日英别名共用中文显示与屏蔽规则，保留源标签', () => {
+  const sourceTags = [' ＢＩＧ  ＢＲＥＡＳＴＳ ', 'large breasts', 'huge breasts', 'housewives', 'milf', 'hitozuma', '原始标签'];
+  const anime = { ...item, hgMetadata: undefined, cmsMetadata: { tags: sourceTags } };
+  expect(displayAdultTags(adultItemTags(anime))).toEqual(['巨乳', '超乳', '家庭主妇', '熟女', '人妻', '原始标签']);
+  expect(adultItemTags(anime)).toEqual(sourceTags);
+  expect(adultTagSearchKeys('巨乳')).toContain('large breasts');
+  expect(normalizeAdultContentFilters({ tags: ['large breasts', '巨乳'] }).tags).toEqual(['large breasts']);
+  expect(adultContentMatcher({ keywords: [], tags: ['巨乳'] })(anime)).toBe(true);
+  expect(adultContentMatcher({ keywords: ['家 庭', 'housew'], tags: [] })(anime)).toBe(true);
+  expect(adultContentMatcher({ keywords: ['超乳'], tags: [] })(anime)).toBe(true);
+  const film = { ...item, cmsMetadata: { tags: ['巨乳'] } };
+  expect(adultContentMatcher({ keywords: ['large'], tags: [] })(film)).toBe(true);
+  expect(adultContentMatcher({ keywords: [], tags: ['big breasts'] })(film)).toBe(true);
+  expect(adultContentMatcher({ keywords: [], tags: ['huge breasts'] })(film)).toBe(false);
+  expect(adultContentMatcher({ keywords: [], tags: ['人妻'] })({ ...item, cmsMetadata: { tags: ['milf', 'housewives'] } })).toBe(false);
+});
+
+it('片库标签筛选同时匹配所有已选标签，复用同义词规则', () => {
+  expect(matchesAdultCatalogTags(['fantasy', 'school life'], ['奇幻', '校园'])).toBe(true);
+  expect(matchesAdultCatalogTags(['fantasy'], ['奇幻', '校园'])).toBe(false);
+  expect(matchesAdultCatalogTags([], [])).toBe(true);
+});
+
+it('用 JavDB 本地目录统一旧标签并按影片和动漫分别分组', () => {
+  expect(displayAdultTags(['Glasses', 'メガネ', '眼鏡', 'SF', '寫實', '未识别タグ']))
+    .toEqual(['眼镜', '科幻', '写实', '未识别タグ']);
+  expect(adultMediaTagGroups('movie', ['Glasses', 'メガネ', '巨乳', 'Horror'], ['censored:c3:3']))
+    .toEqual([{ name: '服装', tags: ['眼镜'] }, { name: '体型', tags: ['巨乳'] }, { name: '类别', tags: ['恐怖'] }]);
+  expect(adultMediaTagGroups('anime', ['Horror', 'fantasy'], ['censored:c7:253']))
+    .toEqual([{ name: '主题', tags: ['恐怖', '奇幻'] }]);
+  const film = { ...item, hgMetadata: { tags: ['Glasses', '校服'] } };
+  expect(adultContentMatcher({ keywords: ['眼鏡'], tags: [] })(film)).toBe(true);
+  expect(matchesAdultCatalogTags(['Glasses', 'メガネ'], ['眼镜'])).toBe(true);
 });
 
 it('新增全 H 默认标签并保留旧的自定义配置和新版取消勾选', () => {

@@ -1,4 +1,4 @@
-import { isAdultSection, hasAdultCatalogMetadata, type AdultSection } from '@/lib/adult-catalog';
+import { isAdultSection, isHgCatalogTag, hasAdultCatalogMetadata, type AdultSection } from '@/lib/adult-catalog';
 import { actorInCast, isSupplement } from '@/lib/actor-identity';
 import { belongsToHSection, hCategoryIds, sourceSupportsHSection } from '@/lib/adult-source-policy';
 import { searchAnimeSource } from '@/lib/anime-provider';
@@ -312,7 +312,7 @@ export async function POST(req: Request) {
   const hSection = adult && isAdultSection(body.hSection) ? body.hSection : undefined;
   if (body.hSection !== undefined && !hSection) return NextResponse.json({ error: 'H 分类无效' }, { status: 400 });
   const hgTag = adult && typeof body.hgTag === 'string' ? body.hgTag.trim() : '';
-  if (hgTag && (hgTag.length > 80 || /[/\\\p{Cc}]/u.test(hgTag) || /^\.{1,2}$/.test(hgTag))) {
+  if (hgTag && !isHgCatalogTag(hgTag)) {
     return NextResponse.json({ error: '片目标签无效' }, { status: 400 });
   }
   const browsePage = adult && typeof body.browsePage === 'number' && Number.isSafeInteger(body.browsePage)

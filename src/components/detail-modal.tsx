@@ -14,7 +14,7 @@ import { aggregateResults, catalogYear, matchingCandidates, sameTitle, type Aggr
 import { choosePlayback, enabledPlaybackSources, NoPlayableEpisodeError, playbackCandidateKey, savePlaybackContext } from '@/lib/auto-playback';
 import { buildWatchUrl, formatTime } from '@/lib/utils';
 import { captureAdultBrowsePosition } from '@/lib/adult-navigation';
-import { adultSectionOf, hasAdultCatalogMetadata, uniqueAdultTags, type AdultSection } from '@/lib/adult-catalog';
+import { adultSectionOf, displayAdultTags, hasAdultCatalogMetadata, type AdultSection } from '@/lib/adult-catalog';
 import { adultItemId, adultLibrary } from '@/lib/adult-library';
 import { adultMetadataLabel, applyAdultMetadata, numberedMovieMetadata } from '@/lib/adult-metadata';
 import { movieNumberQuery } from '@/lib/adult-movie-number';
@@ -55,7 +55,7 @@ interface DetailProgress {
  * 剧集点击 → /watch 路由（URL 携带定位参数，可分享、可后退）。
  */
 
-export function DetailModal({ item: initialItem, candidates, lookupTitle, recommendation, catalogKind, hSection, sources, automatic = true, savedCatalog = false, navigationKey, onClose, onPlaybackStart, onActorOpen }: {
+export function DetailModal({ item: initialItem, candidates, lookupTitle, recommendation, catalogKind, hSection, sources, automatic = true, savedCatalog = false, verifiedCatalogTags, navigationKey, onClose, onPlaybackStart, onActorOpen }: {
   item: SearchResultItem | null;
   candidates?: SearchResultItem[];
   lookupTitle?: string;
@@ -65,6 +65,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   sources?: SourceConfig[];
   automatic?: boolean;
   savedCatalog?: boolean;
+  verifiedCatalogTags?: string[];
   navigationKey?: string;
   onClose: () => void;
   onPlaybackStart?: () => void;
@@ -457,9 +458,10 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   const catalogCms = richCatalog && sameSource ? item.cmsMetadata : undefined;
   const detailCms = richCatalog ? info?.cmsMetadata : undefined;
   const cms = richCatalog ? displayInfo.cmsMetadata ?? {} : {};
-  const rawTags = movieMetadata?.tags?.length ? movieMetadata.tags :
+  const matchedTags = verifiedCatalogTags?.length ? verifiedCatalogTags : match?.tags;
+  const rawTags = matchedTags?.length ? matchedTags :
     [...(hg?.tags ?? []), ...(catalogHg?.tags ?? []), ...(cms.tags ?? []), ...(catalogCms?.tags ?? [])];
-  const tags = richCatalog ? uniqueAdultTags(rawTags) : [...new Set(rawTags)];
+  const tags = inAdult ? displayAdultTags(rawTags) : [...new Set(rawTags)];
   const lastEpisodeDate = hg?.lastEpisodeDate ?? catalogHg?.lastEpisodeDate;
   const finishState = info?.isEnd ?? item.isEnd;
   const hgStatus = finishState === true ? '已完结' : finishState === false ? ['更新中', remarks].filter(Boolean).join(' · ') : remarks;
@@ -479,7 +481,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
     (info?.typeName || item.typeName || recommendation?.genres.join(' / ')) && ['类型', info?.typeName || item.typeName || recommendation?.genres.join(' / ')],
     displayTotal && (section === 'anime' || followIdentity.kind !== 'movie') && ['总集数', `共 ${displayTotal} 集`],
     status && ['状态', status],
-    cms.alternateTitle && cms.alternateTitle !== displayInfo.name && cms.alternateTitle !== item.name && ['别名', cms.alternateTitle],
+    section !== 'movie' && cms.alternateTitle && cms.alternateTitle !== displayInfo.name && cms.alternateTitle !== item.name && ['别名', cms.alternateTitle],
     movieMetadata?.number && ['番号', movieNumberQuery(movieMetadata.number)],
     cms.releaseDate && [section === 'anime' ? '首播日期' : '上映日期', cms.releaseDate],
     cms.language && ['语言', cms.language],

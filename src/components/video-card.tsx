@@ -15,7 +15,7 @@ import { useInView } from './use-in-view';
 
 import type { AggregatedGroup } from '@/lib/catalog';
 import type { AdultMetadataCandidate } from '@/lib/adult-metadata';
-import { adultItemTags, uniqueAdultTags } from '@/lib/adult-catalog';
+import { adultItemTags, displayAdultTags } from '@/lib/adult-catalog';
 import { castNames } from '@/lib/actor-identity';
 export { aggregateResults } from '@/lib/catalog';
 
@@ -29,7 +29,7 @@ export function AggregatedCard({
   showQuality = true,
   showAdultBadge = true,
   catalogSection,
-  ranking, coverAction, status, openLabel, metadataKeys, supplementalPosters, movieMetadata, sourceSummaryLabel,
+  ranking, coverAction, status, openLabel, metadataKeys, supplementalPosters, movieMetadata, catalogTags, sourceSummaryLabel,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem, candidates?: SearchResultItem[], manual?: boolean) => void;
@@ -45,6 +45,7 @@ export function AggregatedCard({
   metadataKeys?: string;
   supplementalPosters?: string[];
   movieMetadata?: AdultMetadataCandidate;
+  catalogTags?: string[];
   sourceSummaryLabel?: string;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
@@ -63,9 +64,11 @@ export function AggregatedCard({
   const cms = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.score !== undefined)?.cmsMetadata : undefined;
   const score = hg?.score ?? cms?.score;
   const typeLabel = showCatalogMetadata && group.typeName ? catalogCardLabel(group.typeName) : group.typeName;
-  const tags = showCatalogMetadata ? uniqueAdultTags((movieMetadata?.tags?.length ? movieMetadata.tags : group.items.flatMap(adultItemTags))
-    .map(catalogCardLabel))
-    .filter(tag => tag !== typeLabel || typeLabel !== '里番') : hg?.tags ?? [];
+  const rawTags = showCatalogMetadata
+    ? (catalogTags ?? group.items.flatMap(adultItemTags)).map(catalogCardLabel)
+      .filter(tag => tag !== typeLabel || typeLabel !== '里番')
+    : hg?.tags ?? [];
+  const tags = showCatalogMetadata || adult ? displayAdultTags(rawTags) : rawTags;
   const productionCompany = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.productionCompany)?.cmsMetadata?.productionCompany : undefined;
   const synopsis = showCatalogMetadata ? group.items.find(item => item.desc)?.desc : undefined;
   const previewSynopsis = catalogSection === 'anime' ? synopsis : undefined;
