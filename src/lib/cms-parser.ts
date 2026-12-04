@@ -254,6 +254,7 @@ function cmsCatalogMetadata(vod: Record<string, unknown>, sourceUrl: string): Cm
   const score = positiveNumber(vod.vod_score);
   return {
     tags: tags.length ? tags : undefined,
+    catalogNumber: cmsLabel(vod.vod_number ?? vod.vod_sn ?? vod.vod_code, 48),
     alternateTitle: alternateTitle && alternateTitle !== title ? alternateTitle : undefined,
     alternateCover: artworkUrl(vod.vod_pic_thumb, sourceUrl),
     director: cmsLabel(vod.vod_director),

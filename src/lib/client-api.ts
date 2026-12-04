@@ -172,6 +172,11 @@ export const api = {
       body: JSON.stringify({ wd: '', sources, kind: 'adult', browsePage: page, hSection }), signal,
     }),
 
+  adultMetadata: (input: import('./adult-metadata').AdultMetadataRequest, signal?: AbortSignal) =>
+    request<import('./adult-metadata').AdultMetadataResult>('/api/adult-metadata', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
+    }),
+
   adultTagGroups: (sources: SourceConfig[], signal?: AbortSignal) =>
     request<HgTagGroup[]>('/api/hg/tags', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sources), signal,

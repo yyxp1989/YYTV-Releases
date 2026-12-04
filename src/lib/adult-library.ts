@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
-import type { AdultSection } from './adult-catalog';
+import type { AdultMediaSection, AdultSection } from './adult-catalog';
+import { hasCurrentAdultMetadataOutcome, H_ANIME_METADATA_RULES, H_MOVIE_METADATA_RULES, type AdultMetadataBinding, type AdultMetadataRecord } from './adult-metadata';
 import { sourceIdentity } from './source-policy';
 import type { SearchResultItem, SourceConfig } from './types';
 
@@ -29,11 +30,49 @@ export interface AdultViewing {
 export const adultLibrary = new Dexie('yytv-h-library') as Dexie & {
   favorites: EntityTable<AdultFavorite, 'id'>;
   history: EntityTable<AdultViewing, 'id'>;
+  metadata: EntityTable<AdultMetadataRecord, 'id'>;
 };
 adultLibrary.version(1).stores({ favorites: 'id, addedAt', history: 'id, watchedAt' });
+adultLibrary.version(2).stores({ metadata: 'id, retryAt' });
 
 export function adultItemId(section: AdultSection, item: Pick<SearchResultItem, 'sourceUrl' | 'sourceKey' | 'vodId'>) {
   return JSON.stringify([section, item.sourceUrl ? sourceIdentity(item.sourceUrl) : item.sourceKey, item.vodId]);
+}
+
+export function canAutoBindAdultMetadata(section: AdultMediaSection, record: AdultMetadataRecord | undefined, now: number) {
+  if (!record) return true;
+  if (record.state !== 'pending') return false;
+  return record.reason === 'unavailable' ? (record.retryAt ?? 0) <= now : !hasCurrentAdultMetadataOutcome(section, record);
+}
+
+export async function saveAutoAdultMetadata(section: AdultMediaSection, record: AdultMetadataRecord) {
+  return adultLibrary.transaction('rw', adultLibrary.metadata, async () => {
+    const current = await adultLibrary.metadata.get(record.id);
+    if (!canAutoBindAdultMetadata(section, current, Date.now())) return;
+    const rules = section === 'movie' ? { movieRules: H_MOVIE_METADATA_RULES } : { animeRules: H_ANIME_METADATA_RULES };
+    await adultLibrary.metadata.put(record.state === 'pending' && record.reason === 'unmatched' ? { ...record, ...rules } : record);
+  });
+}
+
+export function adultMetadataBinding(section: AdultMediaSection, item: SearchResultItem, match: AdultMetadataBinding['match'], method: AdultMetadataBinding['method']) {
+  return { id: adultItemId(section, item), state: 'bound', item, match, method, updatedAt: Date.now() } as const;
+}
+
+export async function listAdultMetadataBindings(section: AdultMediaSection) {
+  const rows = await adultLibrary.metadata.where('id').startsWith(`[${JSON.stringify(section)},`).toArray();
+  return rows.flatMap(row => {
+    if (row.state !== 'bound') return [];
+    if (row.item) return [{ ...row, item: row.item }];
+    // Older bindings retained the metadata and source identity, but no catalogue snapshot.
+    try {
+      const [kind, source, vodId] = JSON.parse(row.id) as [unknown, unknown, unknown];
+      if (kind !== section || typeof source !== 'string' || typeof vodId !== 'string' || !vodId) return [];
+      const sourceUrl = /^https?:\/\//i.test(source) ? source : undefined;
+      const item: SearchResultItem = { name: row.match.title, sourceKey: sourceUrl ? '' : source, sourceUrl, sourceName: '',
+        vodId, isAdult: true, hSection: section };
+      return [{ ...row, item }];
+    } catch { return []; }
+  });
 }
 
 export function adultItemSource(sources: SourceConfig[], item: SearchResultItem) {

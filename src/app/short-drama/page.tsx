@@ -70,9 +70,15 @@ export default function ShortDramaPage() {
   const [error, setError] = useState('');
   const [ready, setReady] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [tab, setTab] = useState<Tab>('discover');
-  const [rankGroup, setRankGroup] = useState(hongguoRankGroups[0]);
-  const [rankBoard, setRankBoard] = useState<HongguoRankBoard>('hot');
+  const [tab, setRenderedTab] = useState<Tab>('discover');
+  const requestedTab = useRef(tab);
+  const setTab = useCallback((next: Tab) => {
+    requestedTab.current = next;
+    setRenderedTab(next);
+  }, []);
+  const [ranking, setRanking] = useState({ group: hongguoRankGroups[0], board: 'hot' as HongguoRankBoard });
+  const requestedRanking = useRef(ranking);
+  const { group: rankGroup, board: rankBoard } = ranking;
   const [listSource, setListSource] = useState<'account' | 'local'>();
   const [online, setOnline] = useState(false);
   const [mode, setMode] = useState<'list' | 'details' | 'player'>('list');
@@ -204,7 +210,7 @@ export default function ShortDramaPage() {
       column?.removeEventListener('scroll', scheduleLayout);
       window.removeEventListener(SHOW_SHORT_DRAMA_RESERVATION, reservation);
     };
-  }, [attempt]);
+  }, [attempt, setTab]);
 
   const feed = tab === 'feed' && (mode === 'list' || (mode === 'player' && playerBack.current === 'list'));
   const showFeedLayout = feed || (tab === 'feed' && mode === 'details');
@@ -396,18 +402,19 @@ export default function ShortDramaPage() {
     if (list.current) list.current.scrollTop = 0;
   };
 
-  const selectRanking = (group: typeof rankGroup, board: HongguoRankBoard) => {
-    if (group.id === rankGroup.id && board === rankBoard) return;
-    listRequest.current++;
-    setRankGroup(group);
-    setRankBoard(board);
-    setBusy(true);
-    setListError('');
+  const selectRanking = (change: { group: typeof rankGroup } | { board: HongguoRankBoard }) => {
+    const previous = requestedRanking.current;
+    const group = 'group' in change ? change.group : previous.group;
+    const board = 'board' in change ? change.board : group.boards.includes(previous.board) ? previous.board : 'hot';
+    if (!group.boards.includes(board) || (group.id === previous.group.id && board === previous.board)) return;
+    const next = { group, board };
+    requestedRanking.current = next;
+    setRanking(next);
     resetScroll();
   };
 
   const changeTab = (next: Tab) => {
-    if (next === tab && !submitted && (mode === 'list' || feed)) return;
+    if (next === requestedTab.current && !submitted && (mode === 'list' || feed)) return;
     detailRequest.current++;
     feedRequest.current = null;
     feedReturn.current = undefined;
@@ -939,11 +946,11 @@ export default function ShortDramaPage() {
             {isRanking && <div className="short-drama-ranking-filters">
               <div role="group" aria-label="短剧类型" className="short-drama-filters short-drama-ranking-types">
                 {hongguoRankGroups.map(group => <button type="button" key={group.id} aria-pressed={rankGroup.id === group.id}
-                  onClick={() => selectRanking(group, group.boards.includes(rankBoard) ? rankBoard : 'hot')}>{group.label}</button>)}
+                  onClick={() => selectRanking({ group })}>{group.label}</button>)}
               </div>
               <div role="group" aria-label="榜单类型" className="short-drama-filters short-drama-ranking-boards">
                 {rankGroup.boards.map(board => <button type="button" key={board} aria-pressed={rankBoard === board}
-                  onClick={() => selectRanking(rankGroup, board)}>{hongguoRankLabels[board]}</button>)}
+                  onClick={() => selectRanking({ board })}>{hongguoRankLabels[board]}</button>)}
               </div>
             </div>}
             {tab !== 'discover' && <div className="short-drama-filters short-drama-list-filters" role="group" aria-label={tab === 'reservations' ? '预约状态' : '记录来源'}>
@@ -1089,12 +1096,14 @@ function FeedCatalog({ progress, playing, switching, onSelect }: {
   progress: HongguoProgressIndex; playing?: string; switching: boolean; onSelect: (card: HongguoCard, autoplay: boolean) => void;
 }) {
   const request = useRef(0);
+  const selection = useRef<{ group: HongguoRankGroup; genre: string }>({ group: 'all', genre: '' });
   const [catalog, setCatalog] = useState<{
     group: HongguoRankGroup; genre: string; genres: HongguoCatalogGenre[]; page: number;
     rows: HongguoCard[]; hasMore?: boolean; status: 'loading' | 'ready' | 'error';
   }>({ group: 'all', genre: '', genres: [], page: 1, rows: [], status: 'loading' });
   const load = useCallback(async (group: HongguoRankGroup, genre = '', page = 1) => {
     const revision = ++request.current;
+    selection.current = { group, genre };
     setCatalog(current => ({
       group, genre, page, genres: current.group === group ? current.genres : [],
       rows: page > 1 ? current.rows : [], status: 'loading',
@@ -1119,16 +1128,20 @@ function FeedCatalog({ progress, playing, switching, onSelect }: {
   useEffect(() => {
     void load('all');
   }, [load]);
+  const select = (group: HongguoRankGroup, genre = '') => {
+    if (group === selection.current.group && genre === selection.current.genre) return;
+    void load(group, genre);
+  };
   return <section className="short-drama-feed-catalog" aria-labelledby="short-drama-feed-filter-title">
     <h2 id="short-drama-feed-filter-title">筛选找剧</h2>
     <div className="short-drama-filters" role="group" aria-label="短剧类型">
       {hongguoRankGroups.map(({ id, label }) => <button type="button" key={id}
-        aria-pressed={id === catalog.group} onClick={() => { if (id !== catalog.group) void load(id); }}>{label}</button>)}
+        aria-pressed={id === catalog.group} onClick={() => select(id)}>{label}</button>)}
     </div>
     {!!catalog.genres.length && <div className="short-drama-filters short-drama-feed-genres" role="group" aria-label="短剧题材">
-      <button type="button" aria-pressed={!catalog.genre} onClick={() => { if (catalog.genre) void load(catalog.group); }}>全部题材</button>
+      <button type="button" aria-pressed={!catalog.genre} onClick={() => select(catalog.group)}>全部题材</button>
       {catalog.genres.map(({ slug, label }) => <button type="button" key={slug} aria-pressed={slug === catalog.genre}
-        onClick={() => { if (slug !== catalog.genre) void load(catalog.group, slug); }}>{label}</button>)}
+        onClick={() => select(catalog.group, slug)}>{label}</button>)}
     </div>}
     {!!catalog.rows.length && <ul className="short-drama-cards short-drama-feed-results" aria-label="筛选结果">
       {catalog.rows.map(card => <FeedCatalogCard key={card.id} card={card} progress={progress[card.seriesId]}

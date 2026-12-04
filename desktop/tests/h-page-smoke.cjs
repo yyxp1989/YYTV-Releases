@@ -28,7 +28,7 @@ async function navigation(page, button) {
   const sourceButton = name => picker.getByRole('button', { name, exact: true });
   const selected = async (source, title) => {
     await expect(sourceButton(source.name)).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByText(title + ' · ' + source.name, { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: title + ' · ' + source.name, exact: true })).toBeVisible();
   };
   await button('影片').click();
   await expect(button('影片浏览榜')).toHaveAttribute('aria-pressed', 'true');
@@ -54,11 +54,27 @@ async function navigation(page, button) {
   await expect.poll(() => picker.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
   await page.keyboard.press('Space');
   await selected(sources[3], '蓝湾动漫');
+
+  const tabs = page.getByRole('navigation', { name: '片库分类', exact: true });
+  const rapidSwitch = names => tabs.evaluate((nav, labels) => {
+    const buttons = Array.from(nav.querySelectorAll('button'));
+    for (const label of labels) buttons.find(item => item.textContent === label).click();
+  }, names);
+  await rapidSwitch(['影片', '动漫']);
+  await expect(tabs.getByRole('button', { name: '动漫', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goBack();
+  await expect(tabs.getByRole('button', { name: '影片', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await tabs.getByRole('button', { name: '收藏', exact: true }).click();
+  await rapidSwitch(['观看历史', '收藏']);
+  await expect(tabs.getByRole('button', { name: '收藏', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goBack();
+  await expect(tabs.getByRole('button', { name: '观看历史', exact: true })).toHaveAttribute('aria-pressed', 'true');
 }
 
 async function cards(page, button) {
   await button('动漫').click();
-  await button('片库').click();
+  await button('源库').click();
   const card = page.locator('.adult-media-card').first();
   const description = card.getByText(synopsis, { exact: true });
   const detail = card.getByRole('button', { name: /查看详情/ });
@@ -74,6 +90,243 @@ async function cards(page, button) {
   await page.keyboard.press('Tab');
   await detail.focus();
   await expect(description).toBeVisible();
+}
+
+async function savedCatalog(page, button) {
+  await page.goto(origin + '/adult?section=movie&rank=catalog');
+  const picker = page.getByRole('group', { name: '源库来源' });
+  const source = index => picker.getByRole('button', { name: sources[index].name, exact: true });
+  const canonical = page.getByRole('heading', { name: '已核实影片原名', exact: true });
+  await expect(source(0)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('heading', { name: '蓝湾影片 · 蓝湾片库', exact: true })).toBeVisible();
+  await page.evaluate(() => window.__completeCatalogMetadata());
+  await expect(canonical).toBeVisible();
+  await expect(page.getByRole('heading', { name: '蓝湾影片 · 东岸收藏', exact: true })).toHaveCount(0);
+  await source(1).click();
+  await expect(source(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('heading', { name: '蓝湾影片 · 东岸收藏', exact: true })).toBeVisible();
+  await expect(canonical).toHaveCount(0);
+  await page.goBack();
+  await expect(canonical).toBeVisible();
+  await page.setViewportSize({ width: 470, height: 850 });
+  await expect.poll(() => picker.evaluate(node => node.scrollWidth > node.clientWidth &&
+    node.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  if (process.env.YYTV_H_TEST_OUTPUT) {
+    await picker.screenshot({ path: path.join(process.env.YYTV_H_TEST_OUTPUT, 'h-source-switcher-narrow.png') });
+  }
+  await page.setViewportSize({ width: 1200, height: 900 });
+
+  await page.evaluate(async ({ legacyUrl, duplicateUrl }) => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('yytv-h-library');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('metadata', 'readwrite');
+      const table = tx.objectStore('metadata');
+      for (const [url, title, number] of [[legacyUrl, '历史补全影片', 'XY-88'], [duplicateUrl, '已核实影片原名', 'XY-120']]) {
+        table.put({ id: JSON.stringify(['movie', url, 'legacy']), state: 'bound', method: 'auto',
+          match: { id: 'jav321:' + number, provider: 'jav321', title, number, date: '2025-04-18' } });
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }, { legacyUrl: sources[0].url, duplicateUrl: sources[2].url });
+  // Hold same-page server navigation to reproduce a busy local service without blocking catalogue data.
+  const routeRequests = [];
+  let releaseRoute;
+  const routeGate = new Promise(resolve => { releaseRoute = resolve; });
+  const samePageFlight = url => url.pathname === '/adult' && url.searchParams.has('_rsc');
+  const holdFlight = async route => {
+    routeRequests.push(route.request().url());
+    await routeGate;
+    await route.continue().catch(() => {});
+  };
+  const clickTab = async name => {
+    const box = await button(name).boundingBox();
+    assert.ok(box, 'H subpage button is visible');
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  await page.route(samePageFlight, holdFlight);
+  try {
+    for (let i = 0; i < 5; i++) {
+      await clickTab('片库');
+      await expect(button('片库')).toHaveAttribute('aria-pressed', 'true', { timeout: 1800 });
+      await expect(canonical).toBeVisible();
+      await clickTab('源库');
+      await expect(button('源库')).toHaveAttribute('aria-pressed', 'true', { timeout: 1800 });
+      await expect(picker).toBeVisible();
+    }
+    assert.equal(routeRequests.length, 0, 'Switching an H subpage should not wait on server navigation');
+  } finally {
+    releaseRoute();
+    await page.unroute(samePageFlight, holdFlight);
+  }
+
+  await button('片库').click();
+  await expect(picker).toHaveCount(0);
+  await expect(canonical).toHaveCount(1);
+  const legacy = page.locator('.adult-media-card').filter({ hasText: '历史补全影片' });
+  await expect(legacy).toBeVisible();
+  await legacy.getByRole('button', { name: /查看详情/ }).click();
+  const legacyDetail = page.getByRole('dialog', { name: '历史补全影片 详情' });
+  await expect(legacyDetail.getByRole('button', { name: /^(播放正片|开始播放)$/ })).toBeEnabled();
+  await legacyDetail.getByRole('button', { name: '关闭', exact: true }).click();
+
+  // Two selections can arrive before React paints the intermediate selection.
+  const immediate = await page.getByRole('group', { name: '片库与榜单' }).evaluate(nav => {
+    const length = history.length;
+    const buttons = Array.from(nav.querySelectorAll('button'));
+    buttons.find(button => button.textContent === '源库').click();
+    const source = new URL(location.href).searchParams.get('rank') !== 'library';
+    buttons.find(button => button.textContent === '片库').click();
+    return { source, added: history.length - length, library: new URL(location.href).searchParams.get('rank') === 'library' };
+  });
+  await expect(button('片库')).toHaveAttribute('aria-pressed', 'true');
+  assert.deepEqual(immediate, { source: true, added: 2, library: true });
+  await page.goBack();
+  await expect(button('源库')).toHaveAttribute('aria-pressed', 'true');
+  await page.goForward();
+  await expect(button('片库')).toHaveAttribute('aria-pressed', 'true');
+
+  await page.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem('libretv-settings'));
+    Object.assign(settings.state, { customAPIs: [], selectedKeys: [], sourceChecks: {} });
+    localStorage.setItem('libretv-settings', JSON.stringify(settings));
+  });
+  await page.reload();
+  await expect(canonical).toBeVisible();
+  await expect(legacy.getByText('暂无可用播放源', { exact: true })).toBeVisible();
+  await legacy.getByRole('button', { name: /查看详情/ }).click();
+  await expect(legacyDetail.getByText('2025-04-18', { exact: true })).toBeVisible();
+  await expect(legacyDetail.getByText('暂无可用播放源', { exact: true })).toBeVisible();
+  await expect(legacyDetail.getByRole('button', { name: /^(播放正片|开始播放)$/ })).toHaveCount(0);
+  await legacyDetail.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.goto(origin + '/adult?section=movie&rank=library&s=历史');
+  await expect(legacy).toBeVisible();
+  await expect(canonical).toHaveCount(0);
+}
+
+async function metadata(page) {
+  await page.goto(origin + '/adult?section=movie&s=蓝湾');
+  const movie = page.locator('.adult-media-card').filter({ has: page.getByRole('heading', {
+    name: /^(蓝湾影片 · 蓝湾片库|已核实影片原名)$/,
+  }) });
+  const tasks = page.locator('.adult-metadata-tasks > summary');
+  const status = page.getByRole('status', { name: '补全进度' });
+  await expect(movie).toBeVisible();
+  await expect(page.getByRole('heading', { name: '无番号影片', exact: true })).toBeVisible();
+  await expect(tasks).toHaveAccessibleName('资料补全，4 项待处理');
+  await expect(status).toBeHidden();
+  await tasks.click();
+  await expect(status).toContainText('正在匹配');
+  await expect(status).toContainText('已补全 0');
+  await expect.poll(() => page.evaluate(() => window.__metadataRequests)).toEqual([
+    '蓝湾影片 · 蓝湾片库', '蓝湾影片 · 东岸收藏',
+  ]);
+  await tasks.press('Escape');
+  await expect(status).toBeHidden();
+  await expect(tasks).toBeFocused();
+  await expect(movie.locator('.adult-media-cover img')).toHaveCount(0);
+  const originalCard = await movie.elementHandle();
+  await page.evaluate(() => window.__completeCatalogMetadata());
+  await expect(movie.getByText('制作公司 · 自动资料社')).toBeVisible();
+  await expect(movie.getByRole('heading', { name: '已核实影片原名', exact: true })).toBeVisible();
+  await expect(movie.getByText('核实演员', { exact: true })).toBeVisible();
+  await expect(movie.getByText('2025-04-18', { exact: true })).toBeVisible();
+  await expect(movie.getByText('核实标签', { exact: true })).toBeVisible();
+  await expect(movie.getByText('片源标签', { exact: true })).toHaveCount(0);
+  await expect(movie.locator('.adult-media-cover img')).toHaveJSProperty('naturalWidth', 48);
+  assert.equal(await movie.evaluate((node, previous) => node === previous, originalCard), true);
+  await tasks.click();
+  await expect(status).toContainText('未匹配 1');
+  await expect(status).not.toContainText('待重试');
+  await page.getByRole('heading', { name: 'H', exact: true }).click();
+  await expect(status).toBeHidden();
+  const movieSearches = () => page.evaluate(() => Number(localStorage.getItem('h-meta-movie-count')));
+  await expect.poll(movieSearches).toBe(1);
+  await page.reload();
+  await expect(movie.getByText('制作公司 · 自动资料社')).toBeVisible();
+  await expect.poll(movieSearches).toBe(1);
+  await expect(tasks).toHaveAccessibleName('资料补全，1 项待处理');
+  await expect(status).toBeHidden();
+  await movie.getByRole('button', { name: /查看详情/ }).click();
+  const movieDetail = page.getByRole('dialog', { name: '已核实影片原名 详情', exact: true });
+  await expect(movieDetail.getByText('2025-04-18', { exact: true })).toBeVisible();
+  await expect(movieDetail.getByRole('button', { name: '查看 核实演员 的影片' })).toBeVisible();
+  await expect(movieDetail.getByRole('button', { name: '查看 片源演员 的影片' })).toHaveCount(0);
+  await expect(movieDetail.getByRole('group', { name: '片目标签' })).toHaveText('核实标签');
+  await movieDetail.getByRole('button', { name: '关闭', exact: true }).click();
+  if (process.env.YYTV_H_TEST_OUTPUT) {
+    const output = process.env.YYTV_H_TEST_OUTPUT;
+    await fs.mkdir(output, { recursive: true });
+    await tasks.screenshot({ path: path.join(output, 'metadata-button.png') });
+    await page.setViewportSize({ width: 430, height: 680 });
+    await tasks.click();
+    await expect.poll(() => status.evaluate(node => node.scrollWidth <= node.clientWidth &&
+      node.getBoundingClientRect().left >= 0 && node.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await status.screenshot({ path: path.join(output, 'metadata-status-narrow.png') });
+    await page.setViewportSize({ width: 1200, height: 900 });
+  }
+  await page.goto(origin + '/adult?section=anime&rank=catalog');
+  const anime = page.locator('.adult-media-card').filter({ hasText: '蓝湾动漫 · 蓝湾片库' });
+  await expect(anime.getByText('制作公司 · 自动动画社')).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const next = page.locator('.adult-media-card').filter({ hasText: '第二页动画' });
+  await expect(next.getByText('制作公司 · 下一页动画社')).toBeVisible();
+  await page.getByRole('button', { name: '片库', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '第二页动画', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '已核实影片原名', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '源库', exact: true }).click();
+  await anime.getByRole('button', { name: /查看详情/ }).click();
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '蓝湾动漫 · 蓝湾片库' }) });
+  await dialog.locator('summary').filter({ hasText: /^资料匹配/ }).click();
+  await dialog.getByRole('textbox', { name: '原片名或番號' }).fill('真实原名');
+  await dialog.getByRole('button', { name: '搜索资料' }).click();
+  await dialog.getByRole('button', { name: /真实原名.*绑定/ }).click();
+  await expect(dialog.getByText('已保存匹配')).toBeVisible();
+  await expect(dialog.getByText('手动动画社', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(anime.getByText('制作公司 · 手动动画社')).toBeVisible();
+  await page.reload();
+  await expect(anime.getByText('制作公司 · 手动动画社')).toBeVisible();
+  await anime.getByRole('button', { name: /查看详情/ }).click();
+  await dialog.locator('summary').filter({ hasText: /^资料匹配/ }).click();
+  await dialog.getByRole('button', { name: '解除绑定' }).click();
+  await expect(dialog.getByText('已解除绑定')).toBeVisible();
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.reload();
+  await expect(anime.getByRole('heading')).toBeVisible();
+  await expect(anime.getByText(/制作公司 · .*动画社/)).toHaveCount(0);
+
+  const retrySource = sources[2];
+  await page.evaluate(async source => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('yytv-h-library');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('metadata', 'readwrite');
+      tx.objectStore('metadata').put({ id: JSON.stringify(['movie', source.url, 'fixture']),
+        state: 'pending', reason: 'unavailable', retryAt: Date.now() + 3500 });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }, retrySource);
+  await page.goto(origin + '/adult?section=movie&source=' + retrySource.key);
+  await tasks.click();
+  await expect(status).not.toContainText('待重试');
+  await expect(status).toContainText('查询失败 1', { timeout: 8000 });
+  const failedSearches = () => page.evaluate(() => Number(localStorage.getItem('h-meta-failed-count')));
+  await expect.poll(failedSearches).toBe(2);
+  await page.reload();
+  await tasks.click();
+  await expect(status).toContainText('查询失败 1');
+  await expect.poll(failedSearches).toBe(2);
 }
 
 async function personal(page) {
@@ -156,7 +409,7 @@ async function personal(page) {
 }
 
 (async () => {
-  assert.ok(['navigation', 'cards', 'personal'].includes(mode), 'Choose navigation, cards or personal');
+  assert.ok(['navigation', 'cards', 'personal', 'metadata', 'saved-catalog'].includes(mode), 'Choose navigation, cards, personal, metadata or saved-catalog');
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'yytv-h-page-'));
   let app, media;
   try {
@@ -199,8 +452,33 @@ async function personal(page) {
     }, { origin, sources });
     await page.addInitScript(({ synopsis, mode, mediaOrigin }) => {
       const original = window.fetch.bind(window);
+      const metadataGate = new Promise(resolve => { window.__completeCatalogMetadata = resolve; });
+      window.__metadataRequests = [];
       window.fetch = (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input, location.href);
+        if (url.pathname === '/api/adult-metadata') {
+          if (mode !== 'metadata' && mode !== 'saved-catalog') return Promise.resolve(Response.json({ candidates: [] }));
+          const { section, mode: requestMode, title } = JSON.parse(init.body);
+          const base = { id: 'anime-offline:mal-123', provider: 'anime-offline', title: '真实原名', studio: '手动动画社', episodes: 2 };
+          if (requestMode !== 'auto') return Promise.resolve(Response.json({ candidates: [base] }));
+          window.__metadataRequests.push(title);
+          if (title === '蓝湾影片 · 东岸收藏') {
+            return (mode === 'metadata' ? metadataGate : Promise.resolve()).then(() => Response.json({ candidates: [] }));
+          }
+          if (title.startsWith('蓝湾影片 · 西岸频道')) {
+            localStorage.setItem('h-meta-failed-count', String(Number(localStorage.getItem('h-meta-failed-count')) + 1));
+            return Promise.resolve(Response.json({ error: '资料源暂未响应' }, { status: 502 }));
+          }
+          const firstMovie = title === '蓝湾影片 · 蓝湾片库';
+          if (firstMovie) localStorage.setItem('h-meta-movie-count', String(Number(localStorage.getItem('h-meta-movie-count')) + 1));
+          const studio = title === '第二页动画' ? '下一页动画社' : section === 'movie' ? '自动资料社' : '自动动画社';
+          const matched = { ...base, id: (section === 'movie' ? 'jav321:' : 'anime-offline:') + encodeURIComponent(title),
+            provider: section === 'movie' ? 'jav321' : 'anime-offline', title, studio,
+            ...(firstMovie && { title: '已核实影片原名', number: 'XY-120', cast: ['核实演员'], tags: ['核实标签'],
+              date: '2025-04-18', cover: location.origin + '/icons/icon-48.png' }) };
+          const result = Response.json({ candidates: [], matched });
+          return firstMovie ? metadataGate.then(() => result) : Promise.resolve(result);
+        }
         if (url.pathname === '/api/hg/ranks') {
           const { source, kind } = JSON.parse(init.body);
           return Promise.resolve(Response.json(kind === 'hot' ? [{
@@ -208,29 +486,38 @@ async function personal(page) {
             position: 1, metricValue: 80,
           }] : []));
         }
-        if (mode === 'personal' && url.pathname === '/api/detail' && url.searchParams.get('kind') === 'adult') {
+        if (['personal', 'metadata', 'saved-catalog'].includes(mode) && url.pathname === '/api/detail' && url.searchParams.get('kind') === 'adult') {
           const section = url.searchParams.get('hSection');
           const source = JSON.parse(url.searchParams.get('source'));
           const count = section === 'short' ? url.searchParams.has('fresh') ? 3 : 2 : 1;
           const titles = { short: '热榜示例短剧', movie: '蓝湾影片 · ' + source.name, anime: '蓝湾动漫 · ' + source.name };
           const types = { short: 'AI成人漫剧', movie: '日本无码', anime: '里番动漫' };
           return Promise.resolve(Response.json({
-            episodes: Array.from({ length: count }, (_, i) => mediaOrigin + '/episode-' + (i + 1) + '/index.m3u8'),
+            episodes: Array.from({ length: count }, (_, i) => (mediaOrigin || 'https://fixture.example') + '/episode-' + (i + 1) + '/index.m3u8'),
             episodeLabels: Array.from({ length: count }, (_, i) => '第 ' + (i + 1) + ' 集'),
             videoInfo: { title: titles[section], typeName: types[section], typeId: section === 'movie' ? '31' : '32',
               sourceKey: source.key, sourceName: source.name, sourceUrl: source.url, isAdult: true },
           }));
         }
         if (url.pathname !== '/api/search') return original(input, init);
-        const { hSection, sources = [] } = JSON.parse(init?.body || '{}');
+        const { hSection, sources = [], browsePage } = JSON.parse(init?.body || '{}');
         if (hSection !== 'movie' && hSection !== 'anime') return Promise.resolve(Response.json({ list: [], failures: [] }));
         const movie = hSection === 'movie';
-        const list = sources.map(source => ({
+        const list = sources.map((source, index) => ({
           vodId: 'fixture', name: (movie ? '蓝湾影片' : '蓝湾动漫') + ' · ' + source.name,
           hSection, typeName: movie ? '日本无码' : '里番动漫', typeId: movie ? '31' : '32', isAdult: true,
-          desc: synopsis, cmsMetadata: { views: 51 }, sourceKey: source.key, sourceName: source.name, sourceUrl: source.url,
+          desc: synopsis, year: movie ? '2026' : undefined, actor: movie ? '片源演员' : undefined,
+          cmsMetadata: { views: 51, ...(movie && { catalogNumber: 'XY-' + (120 + index), releaseDate: '2026-03-12', tags: ['片源标签'] }) },
+          sourceKey: source.key, sourceName: source.name, sourceUrl: source.url,
         }));
-        return Promise.resolve(Response.json({ list, failures: [], hasMore: false }));
+        if (mode === 'metadata' && movie && list.length) {
+          list.push({ ...list[0], vodId: 'no-number', name: '无番号影片', cmsMetadata: { views: 20 } });
+        }
+        const pagedAnime = mode === 'metadata' && hSection === 'anime' && typeof browsePage === 'number';
+        if (pagedAnime && browsePage === 2 && list.length) return Promise.resolve(Response.json({
+          list: [{ ...list[0], vodId: 'page-two', name: '第二页动画' }], failures: [], hasMore: false,
+        }));
+        return Promise.resolve(Response.json({ list, failures: [], hasMore: pagedAnime && browsePage === 1 }));
       };
     }, { synopsis, mode, mediaOrigin });
     await page.reload();
@@ -238,6 +525,8 @@ async function personal(page) {
     await page.setViewportSize({ width: 1200, height: 900 });
     const button = name => page.getByRole('button', { name, exact: true });
     if (mode === 'personal') await personal(page);
+    else if (mode === 'metadata') await metadata(page);
+    else if (mode === 'saved-catalog') await savedCatalog(page, button);
     else await (mode === 'cards' ? cards : navigation)(page, button);
     assert.deepEqual(errors, []);
     console.log('PASS H ' + mode);

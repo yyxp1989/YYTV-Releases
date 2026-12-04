@@ -6,6 +6,7 @@ import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import { useAuth } from '../auth';
 import { Icon } from '../icon';
 import { BookCard, BookCover, openBookDetail } from './book-card';
+import { changeLibraryFilters as change } from './library-filters';
 import { QidianCategories } from './qidian-categories';
 import { HeroCarousel } from '../hero-carousel';
 import { useHeroDeck } from '../use-hero-deck';
@@ -61,7 +62,6 @@ function FullBookBoard({ board, section, saved }: { board: BookBoardId; section:
   const genres = [...new Set(all.flatMap(b => b.kind.split(/\s*[/|]\s*|,/)).filter(Boolean))].slice(0, 40), filtered = all.filter(b => (!genre || b.kind.split(/\s*[/|]\s*|,/).includes(genre)) && (!status || b.status === status));
   const sentinel = useRef<HTMLDivElement>(null), { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
   useEffect(() => { const node = sentinel.current; if (!node || !hasNextPage || isFetchingNextPage || isFetchNextPageError) return; const observer = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) void fetchNextPage(); }, { rootMargin: '200px' }); observer.observe(node); return () => observer.disconnect(); }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage, filtered.length]);
-  const change = (patch: Record<string, string>) => { const next = new URLSearchParams(params.toString()); for (const [key, value] of Object.entries(patch)) { if (value) next.set(key, value); else next.delete(key); } router.push(`/library?${next}`, { scroll: false }); };
   const provider = BOOK_BOARDS[board].provider;
   return <section className="book-full-board" aria-label={BOOK_BOARDS[board].title}>
     <Link className="book-catalog-back" href={`/library?section=${section}`}><Icon name="chevronLeft" />返回{section === 'web' ? '网络小说' : section === 'publication' ? '出版图书' : section === 'comic' ? '漫画' : '精选'}</Link>

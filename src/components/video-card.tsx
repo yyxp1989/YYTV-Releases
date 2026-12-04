@@ -14,6 +14,7 @@ import { useQualityProbe } from './use-quality-probe';
 import { useInView } from './use-in-view';
 
 import type { AggregatedGroup } from '@/lib/catalog';
+import type { AdultMetadataCandidate } from '@/lib/adult-metadata';
 import { adultItemTags, uniqueAdultTags } from '@/lib/adult-catalog';
 import { castNames } from '@/lib/actor-identity';
 export { aggregateResults } from '@/lib/catalog';
@@ -28,7 +29,7 @@ export function AggregatedCard({
   showQuality = true,
   showAdultBadge = true,
   catalogSection,
-  ranking, coverAction, status, openLabel,
+  ranking, coverAction, status, openLabel, metadataKeys, supplementalPosters, movieMetadata, sourceSummaryLabel,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem, candidates?: SearchResultItem[], manual?: boolean) => void;
@@ -41,6 +42,10 @@ export function AggregatedCard({
   coverAction?: ReactNode;
   status?: ReactNode;
   openLabel?: string;
+  metadataKeys?: string;
+  supplementalPosters?: string[];
+  movieMetadata?: AdultMetadataCandidate;
+  sourceSummaryLabel?: string;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -48,7 +53,8 @@ export function AggregatedCard({
   const [expanded, setExpanded] = useState(false);
   const synopsisId = useId();
   const showCatalogMetadata = !!catalogSection;
-  const poster = [group.pic, ...(showCatalogMetadata ? group.items.map(item => item.cmsMetadata?.alternateCover) : [])]
+  const poster = [group.pic, ...(showCatalogMetadata ? group.items.map(item => item.cmsMetadata?.alternateCover) : []),
+    ...(supplementalPosters ?? [])]
     .find((url): url is string => !!url && !failedImages.includes(url));
 
   const multi = group.items.length > 1;
@@ -57,12 +63,15 @@ export function AggregatedCard({
   const cms = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.score !== undefined)?.cmsMetadata : undefined;
   const score = hg?.score ?? cms?.score;
   const typeLabel = showCatalogMetadata && group.typeName ? catalogCardLabel(group.typeName) : group.typeName;
-  const tags = showCatalogMetadata ? uniqueAdultTags(group.items.flatMap(adultItemTags).map(catalogCardLabel))
+  const tags = showCatalogMetadata ? uniqueAdultTags((movieMetadata?.tags?.length ? movieMetadata.tags : group.items.flatMap(adultItemTags))
+    .map(catalogCardLabel))
     .filter(tag => tag !== typeLabel || typeLabel !== '里番') : hg?.tags ?? [];
   const productionCompany = showCatalogMetadata ? group.items.find(item => item.cmsMetadata?.productionCompany)?.cmsMetadata?.productionCompany : undefined;
   const synopsis = showCatalogMetadata ? group.items.find(item => item.desc)?.desc : undefined;
   const previewSynopsis = catalogSection === 'anime' ? synopsis : undefined;
-  const actors = catalogSection === 'movie' ? castNames(group.items.map(item => item.actor || '').join('、')) : [];
+  const actors = catalogSection === 'movie' ? castNames(movieMetadata?.cast?.length
+    ? movieMetadata.cast.join('、') : group.items.map(item => item.actor || '').join('、')) : [];
+  const release = movieMetadata?.date ?? group.year;
   const posterClass = showCatalogMetadata ? 'adult-media-cover' : 'relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip';
 
   const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
@@ -109,7 +118,7 @@ export function AggregatedCard({
       : undefined;
   const sourceSummary = <>
     <span className="tag bg-chip text-muted truncate min-w-0 max-w-[80%]">
-      {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
+      {sourceSummaryLabel ?? (multi ? `${group.items.length} 个来源` : group.items[0].sourceName)}
     </span>
     {ranking?.metricValue !== undefined && ranking.metricLabel && <span className="text-xs text-muted tabular-nums text-right" title={ranking.metricLabel}>
       {ranking.metricLabel} {ranking.metricValue.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
@@ -124,6 +133,7 @@ export function AggregatedCard({
     <div
       ref={inViewRef}
       data-rank={ranking?.position}
+      data-h-metadata-items={metadataKeys}
       className={cn('card', showCatalogMetadata ? 'adult-media-card hover:border-accent/50' : !multi && 'hover:scale-[1.02] hover:shadow-md',
         multi && expanded && 'ring-1 ring-accent/40', !!coverAction && 'adult-action-card')}
     >
@@ -184,7 +194,7 @@ export function AggregatedCard({
             {productionCompany && <p className="truncate text-sm text-muted mb-1.5" title={productionCompany}>制作公司 · {productionCompany}</p>}
             <div className="flex flex-wrap gap-1 mb-1.5">
               {typeLabel && <span className="tag bg-accent/15 text-accent">{typeLabel}</span>}
-              {group.year && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{group.year}</span>}
+              {release && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{release}</span>}
               {score !== undefined && <span className="tag text-muted" title="片源评分">{score.toFixed(1)}</span>}
               {showAdultBadge && adult && <span className="tag bg-pink-500/15 text-pink-600 dark:text-pink-400">(18+)</span>}
               {/* 单源卡片没有展开列表，画质只能在这里露出；失败态可点重试 */}

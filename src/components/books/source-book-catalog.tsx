@@ -1,11 +1,12 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useAuth } from '../auth';
 import { Icon } from '../icon';
 import { BookCard } from './book-card';
+import { changeLibraryFilters as change } from './library-filters';
 import { libraryDB } from '@/lib/books/storage';
 import { bookApi, mapBookSources } from '@/lib/books/client';
 import { mergeBooks } from '@/lib/books/sources';
@@ -17,7 +18,7 @@ import type { LibraryBook, ExploreCategory } from '@/lib/books/types';
 
 export function SourceBookCatalog({ contentType = 'text' }: { contentType?: 'text' | 'comic' }) {
   const comic = contentType === 'comic';
-  const router = useRouter(), params = useSearchParams();
+  const params = useSearchParams();
   const { verified } = useAuth();
   const sources = useLiveQuery(() => libraryDB.sources.toArray(), []), saved = useLiveQuery(() => libraryDB.books.toArray(), []), groups = useLiveQuery(() => libraryDB.sourceGroups.toArray(), []);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -59,11 +60,6 @@ export function SourceBookCatalog({ contentType = 'text' }: { contentType?: 'tex
     const y = sessionStorage.getItem('yytv-library-scroll'); if (!y) return;
     sessionStorage.removeItem('yytv-library-scroll'); requestAnimationFrame(() => window.scrollTo({ top: Number(y) || 0 }));
   }, [books.data]);
-  const change = (patch: Record<string, string>) => {
-    const next = new URLSearchParams(params.toString());
-    for (const [k, v] of Object.entries(patch)) { if (v) next.set(k, v); else next.delete(k); }
-    router.push(`/library${next.size ? `?${next}` : ''}`, { scroll: false });
-  };
   const sourcePicker = <label className={comic ? 'book-comic-source-switch' : undefined}><span>书源</span><select className="input" aria-label={comic ? '切换漫画源' : '书源'} value={sourceId} onChange={e => change({ source: e.target.value, category: '', genre: '', status: '' })}><option value="">{keyword ? '全部已启用书源' : comic && exploreSource ? `自动选择 · ${exploreSource.bookSourceName}` : '自动选择发现书源'}</option>{enabled.map(s => <option key={s.id} value={s.id}>{s.bookSourceName}</option>)}</select></label>;
   const categoryTabs = !keyword && !!categories.data?.length && <nav className="book-explore-tabs" aria-label="书源发现分类">{categories.data.map((c, i) => <button key={`${i}:${c.title}`} aria-pressed={categoryIndex === i} onClick={() => change({ category: i ? String(i) : '', genre: '', status: '' })}>{c.title}</button>)}</nav>;
   return <section className="book-source-catalog">

@@ -1,6 +1,6 @@
 {
   "name": "yytv",
-  "version": "3.5.10",
+  "version": "3.6.1",
   "private": true,
   "description": "YYTV macOS Apple Silicon 影视应用",
   "license": "AGPL-3.0-or-later",
@@ -38,6 +38,7 @@
     "mux.js": "^6.3.0",
     "next": "^15.1.0",
     "onnxruntime-node": "1.23.2",
+    "opencc-js": "1.4.2",
     "quickjs-emscripten-core": "0.32.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

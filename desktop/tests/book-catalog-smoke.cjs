@@ -78,7 +78,17 @@ const pass = name => { report.checks.push(name); console.log('PASS ' + name); };
   await page.getByRole('region', { name: '番茄阅读榜', exact: true }).getByRole('link', { name: '查看全部' }).click();
   await expect(page.locator('.book-grid .book-card')).toHaveCount(12); await page.locator('.book-scroll-loader').scrollIntoViewIfNeeded(); await expect(page.locator('.book-grid .book-card')).toHaveCount(24);
   pass('View-all boards load subsequent pages by scrolling');
-  await page.getByRole('button', { name: '筛选', exact: true }).click(); await page.getByLabel('频道', { exact: true }).selectOption('female'); await expect(page.getByLabel('分类', { exact: true }).getByRole('option', { name: '现代言情' })).toHaveCount(1);
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  await page.getByRole('complementary', { name: '榜单筛选', exact: true }).evaluate(filters => {
+    for (const [label, value] of [['频道', 'female'], ['连载状态', 'ongoing']]) {
+      const select = filters.querySelector(`select[aria-label="${label}"]`);
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  });
+  await expect(page.getByLabel('频道', { exact: true })).toHaveValue('female');
+  await expect(page.getByLabel('连载状态', { exact: true })).toHaveValue('ongoing');
+  await expect(page.getByLabel('分类', { exact: true }).getByRole('option', { name: '现代言情' })).toHaveCount(1);
   await page.getByRole('button', { name: '重置榜单筛选', exact: true }).click(); await expect(page.getByLabel('频道', { exact: true })).toHaveValue('male');
   await page.goBack(); await expect(page.getByLabel('频道', { exact: true })).toHaveValue('female'); await page.goForward(); await expect(page.getByLabel('频道', { exact: true })).toHaveValue('male');
   pass('Native categories, channel reset and browser history keep navigation state consistent');

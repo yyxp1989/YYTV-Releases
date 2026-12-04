@@ -62,6 +62,7 @@ export interface HgTagGroup { name: string; tags: string[] }
 
 export interface CmsCatalogMetadata {
   tags?: string[];
+  catalogNumber?: string;
   alternateTitle?: string;
   alternateCover?: string;
   director?: string;
