@@ -1,0 +1,15 @@
+{
+  "name": "yytv-desktop",
+  "productName": "YYTV",
+  "version": "3.6.6",
+  "description": "YYTV for macOS Apple Silicon",
+  "main": "main.cjs",
+  "author": "LibreTV contributors",
+  "contributors": [
+    {
+      "name": "YY"
+    }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "private": true
+}

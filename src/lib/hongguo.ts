@@ -1,0 +1,170 @@
+import rankings from '../../desktop/hongguo/rankings.json';
+
+export type HongguoBounds = { x: number; y: number; width: number; height: number; clipTop?: number; overlay?: boolean; showPlaybackInfo?: boolean };
+export type HongguoCacheKind = 'online' | 'compat';
+export type HongguoCacheItem = { title: string; episodes: number[]; count: number; bytes: number };
+export type HongguoCacheSummary = {
+  online: { bytes: number; count: number; protectedCount: number; removed: number; failed: number; items?: HongguoCacheItem[] };
+  compat: { bytes: number; count: number; blocked: boolean; removed: number; failed: number; items?: HongguoCacheItem[] };
+};
+export type HongguoCard = {
+  id: string;
+  seriesId: string;
+  title: string;
+  cover: string;
+  description: string;
+  total: number;
+  tags?: string[];
+  episode?: number;
+  seconds?: number;
+  date?: number;
+  expected?: string;
+  rank?: number;
+  heat?: string;
+  upcoming?: boolean;
+};
+export type HongguoHistoryEntry = HongguoCard & { episode: number; seconds: number; timestamp: number };
+export const RESUME_SHORT_DRAMA_HISTORY = 'yytv:resume-short-drama-history';
+export const OPEN_SHORT_DRAMA_DETAIL = 'yytv:open-short-drama-detail';
+
+const reservationCalendar = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+export function hongguoReservationDate(card: Pick<HongguoCard, 'date' | 'expected'>, online: boolean) {
+  if (typeof card.date === 'number' && Number.isFinite(card.date) && card.date > 0 && card.date < 8.64e15) {
+    const date = reservationCalendar.format(card.date);
+    return { label: date, dateTime: date };
+  }
+  if (online) return undefined;
+  const expected = card.expected?.match(/(?:(\d{4})年\s*)?(\d{1,2})月\s*(\d{1,2})[日号]/);
+  if (!expected) return undefined;
+  const [, year, rawMonth, rawDay] = expected;
+  const month = Number(rawMonth), day = Number(rawDay);
+  if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(Number(year || 2000), month, 0)).getUTCDate()) return undefined;
+  const date = `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return { label: year ? `${year}-${date}` : `${month}月${day}日`, dateTime: year ? `${year}-${date}` : `--${date}` };
+}
+export type HongguoEpisode = { index: number; vid?: string; title: string; locked: boolean };
+export type HongguoCompletion = { episodes: number[]; markedWatched: boolean; total: number };
+export type HongguoDetail = HongguoCard & { episodes: HongguoEpisode[]; completion?: HongguoCompletion };
+export type HongguoPlaylist = { enabled: boolean; rows: HongguoCard[] };
+export type HongguoPlaybackPrefs = {
+  cache_next_episode: boolean; auto_delete_watched: boolean;
+  picture_in_picture_mode: 'custom' | 'native';
+};
+export type HongguoDownloadPrefs = { root: string; nameFormat: string };
+export type HongguoDownloadPrefsAction = { action: 'choose-directory' } | { action: 'save-name-format'; format: string };
+export type HongguoOriginalNovel = { title: string; author?: string; fanqieId?: string; possible?: boolean };
+export type HongguoMetadata = {
+  seriesGroupId?: string | null;
+  description: string;
+  original: string;
+  originalNovel?: HongguoOriginalNovel;
+  tags: string[];
+  cast: string[];
+  episodeLabel: string;
+  publishedAt: number;
+  official?: HongguoCard[];
+};
+export type HongguoPlayerInfo = HongguoMetadata & {
+  seasons: (HongguoCard & { season: number })[];
+  versions: HongguoCard[];
+};
+export type HongguoSeasonReservation = HongguoCard & {
+  season: number;
+  status: 'login' | 'available' | 'reserved' | 'online' | 'unavailable';
+};
+export type HongguoRecommendations = { rows: HongguoCard[]; format: string; unavailable?: boolean };
+export type HongguoProgress = { episode: number; total: number; completed: boolean };
+export type HongguoProgressIndex = Record<string, HongguoProgress>;
+export function hongguoProgressBadge(card: Pick<HongguoCard, 'total' | 'episode'>, progress?: HongguoProgress) {
+  if (progress?.completed && progress.total > 0 && progress.total >= card.total) return '已看完';
+  const episode = progress?.episode ?? card.episode ?? 0;
+  return episode >= 3 ? `看到${episode}` : '';
+}
+export type HongguoEvent =
+  | { kind: 'account'; error: string }
+  | { kind: 'library'; list: 'favorites' | 'reservations' }
+  | { kind: 'progress' }
+  | { kind: 'favorites' }
+  | { kind: 'playlist'; list: HongguoPlaylist }
+  | { kind: 'recommendations'; id: string; result: HongguoRecommendations }
+  | { kind: 'season'; detail: HongguoDetail; episode: number }
+  | { kind: 'player-scroll'; delta: number }
+  | { kind: 'episode'; id: string; episode: number };
+export type HongguoRankGroup = keyof typeof rankings.groups;
+export type HongguoCatalogGroup = Exclude<HongguoRankGroup, 'all'>;
+export type HongguoCatalogGenre = { slug: string; label: string };
+export type HongguoRankBoard = keyof typeof rankings.labels;
+export const hongguoRankGroups = Object.entries(rankings.groups).map(([id, group]) => ({
+  id: id as HongguoRankGroup, label: group.label, boards: group.boards as HongguoRankBoard[],
+}));
+export const hongguoRankLabels = rankings.labels;
+export type HongguoList = {
+  rows: HongguoCard[];
+  hasMore?: boolean;
+  signedIn?: boolean;
+  error?: string;
+  at?: number;
+  limited?: boolean;
+  newIds?: string[];
+};
+export type HongguoReservations = {
+  signedIn: boolean;
+  pending?: HongguoCard[];
+  online?: HongguoCard[];
+  newIds?: string[];
+  at?: number;
+  error?: string;
+};
+export function hongguoCoverUrl(cover: string): string {
+  return /^https:\/\/p[0-9]+-reading-sign\.fqnovelpic\.com\/[^?#]+\.hei[cf](?:\?|$)/i.test(cover)
+    ? `/__yytv/hongguo-cover?${new URLSearchParams({ url: cover })}` : cover;
+}
+export type HongguoLoginReason = 'required' | 'expired';
+
+export type HongguoBridge = {
+  discover: [{ group: HongguoRankGroup; board: HongguoRankBoard; page: number }, HongguoList];
+  feed: [undefined, { rows: HongguoCard[]; reserve: HongguoCard[] }];
+  catalog: [{ group: HongguoCatalogGroup; genre?: string; page: number }, HongguoList & { genres: HongguoCatalogGenre[] }];
+  search: [{ query: string }, HongguoList];
+  details: [{ id: string; offlineEpisode?: number }, HongguoDetail];
+  metadata: [{ id: string; official?: boolean }, HongguoMetadata];
+  'set-watched': [{ id: string; watched: boolean }, HongguoCompletion];
+  'player-info': [{ id: string }, HongguoPlayerInfo];
+  'season-reservation': [{ id: string }, HongguoSeasonReservation | null];
+  'reserve-next-season': [{ id: string; nextId: string }, HongguoSeasonReservation['status'] | 'already-reserved' | 'unconfirmed'];
+  'player-recommendations': [{ id: string }, HongguoRecommendations];
+  topic: [{ id: string; tag: string; page: number }, HongguoList];
+  playlist: [{ enabled?: boolean; add?: HongguoCard; remove?: string }, HongguoPlaylist];
+  'playback-prefs': [Partial<HongguoPlaybackPrefs>, HongguoPlaybackPrefs];
+  play: [{ id: string; episode?: number; account?: boolean; recommendation?: boolean }, true];
+  history: [{ account: boolean; force?: boolean }, HongguoList];
+  'history-episode-total': [{ id: string }, number | null];
+  progress: [undefined, HongguoProgressIndex];
+  account: [undefined, { nickname: string } | null];
+  login: [undefined, true];
+  'login-qr': [{ action: 'start' } | { action: 'poll' | 'cancel'; loginId: string },
+    { image?: string; loginId?: string; status?: 'pending' | 'signed-in' | 'expired' | 'cancelled'; storageWarning?: string }];
+  logout: [undefined, true];
+  library: [{ kind: 'favorites' | 'pending' | 'online'; force?: boolean }, HongguoList];
+  local: [undefined, HongguoCard[]];
+  favorite: [{ card: { series_id: string; series_title: string; cover: string; description: string; episode_count: number } }, HongguoCard[]];
+  'account-favorite': [{ id: string; enabled: boolean }, { favorite: boolean; cloud: boolean }];
+  'favorite-default': [{ card: HongguoBridge['favorite'][0]['card'] }, { favorite: boolean; cloud: boolean }];
+  'import-favorites': [undefined, { added: number; already: number; pending: number }];
+  back: [undefined, true];
+};
+
+export type HongguoDownload = {
+  id: string;
+  title: string;
+  status: 'pending' | 'downloading' | 'stopped' | 'failed' | 'completed';
+  progress: number;
+  error: string;
+  seriesId?: string;
+  seriesTitle?: string;
+  season?: number;
+  episode?: number;
+};
+export type HongguoDownloadAction = 'stop' | 'retry' | 'reveal';
