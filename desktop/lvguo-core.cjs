@@ -193,7 +193,18 @@ class LvguoCore {
 
   stop() {
     this.closed = true;
-    this.child?.process.kill();
+    const child = this.child;
+    if (!child) return Promise.resolve();
+    child.stopping ??= new Promise(resolve => {
+      const subprocess = child.process;
+      const timeout = setTimeout(() => {
+        subprocess.kill('SIGKILL');
+        resolve();
+      }, 750);
+      subprocess.once('close', () => { clearTimeout(timeout); resolve(); });
+      subprocess.stdin.end();
+    });
+    return child.stopping;
   }
 }
 

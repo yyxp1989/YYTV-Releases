@@ -1233,7 +1233,7 @@ class Hongguo {
       await this.library.close();
       await this.dispose();
     } finally {
-      this.lvguo.stop();
+      await this.lvguo.stop();
     }
   }
 }

@@ -44,7 +44,9 @@ const server = http.createServer((req, res) => {
 server.listen(0, '127.0.0.1', () => {
   const origin = 'http://127.0.0.1:' + server.address().port;
   console.log(JSON.stringify({ ready: true, abi: 1, media: origin }));
-  createInterface({input: process.stdin}).on('line', line => {
+  const calls = createInterface({input: process.stdin});
+  calls.on('close', () => server.close());
+  calls.on('line', line => {
     const { requestId, params } = JSON.parse(line);
     const id = params.id;
     const result = id === '3' ? { ok: false, status: 429 } : { ok: true, data: {
@@ -56,9 +58,7 @@ server.listen(0, '127.0.0.1', () => {
 `, { mode: 0o700 });
   const core = new LvguoCore(helper, directory);
   t.after(async () => {
-    const closed = core.child ? once(core.child.process, 'exit') : null;
-    core.stop();
-    await closed;
+    await core.stop();
     await fs.rm(directory, { recursive: true, force: true });
   });
   const media = await core.prepare('1', '1080p', AbortSignal.timeout(2500));
@@ -77,6 +77,9 @@ server.listen(0, '127.0.0.1', () => {
   await assert.rejects(core.prepare('3', 'auto', AbortSignal.timeout(2500)), isLvguoDenied);
   const canceled = AbortSignal.abort(new Error('取消播放'));
   await assert.rejects(core.prepare('1', 'auto', canceled), /取消播放/);
+  const exited = once(core.child.process, 'exit');
+  await core.stop();
+  assert.deepEqual(await exited, [0, null]);
 });
 
 test('Core account routes cloud changes and protects the existing per-account progress outbox', async t => {

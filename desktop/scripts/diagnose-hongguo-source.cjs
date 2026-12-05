@@ -33,7 +33,7 @@ async function main() {
     process.exitCode = 1;
   } finally {
     const stopped = core.child && once(core.child.process, 'exit');
-    core.stop();
+    await core.stop();
     await stopped;
     await fs.rm(directory, { recursive: true, force: true });
   }

@@ -123,6 +123,7 @@ fn main() -> Result<(), String> {
             reply(response);
         });
     }
+    drop(core);
     shutdown_core();
     Ok(())
 }
