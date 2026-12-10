@@ -1,0 +1,71 @@
+{
+  "name": "yytv",
+  "version": "3.7.1",
+  "private": true,
+  "description": "YYTV macOS Apple Silicon 影视应用",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "dev": "next dev -p 8080",
+    "build": "next build",
+    "start": "next start -p 8080",
+    "lint": "eslint src",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "desktop:prepare": "node desktop/scripts/build.mjs",
+    "desktop:start": "electron desktop",
+    "desktop:pack": "node desktop/scripts/package.mjs --dir",
+    "desktop:dist": "node desktop/scripts/package.mjs",
+    "desktop:test": "node --test desktop/tests/*.test.cjs",
+    "desktop:smoke": "node desktop/tests/smoke.cjs",
+    "desktop:release": "node desktop/scripts/release.mjs",
+    "desktop:update-smoke": "node desktop/tests/update-e2e.cjs"
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-asyncify": "0.32.0",
+    "@tanstack/react-query": "^5.59.0",
+    "@tanstack/react-virtual": "^3.14.12",
+    "@xmldom/xmldom": "^0.9.12",
+    "@zip.js/zip.js": "2.8.15",
+    "artplayer": "^5.2.3",
+    "cheerio": "^1.2.0",
+    "dexie": "^4.0.8",
+    "dexie-react-hooks": "^1.1.7",
+    "hls.js": "^1.5.17",
+    "iconv-lite": "0.6.3",
+    "json5": "^2.2.3",
+    "jsonpath-plus": "^11.2.1",
+    "mpegts.js": "^1.8.2",
+    "mux.js": "^6.3.0",
+    "next": "^15.1.0",
+    "onnxruntime-node": "1.23.2",
+    "opencc-js": "1.4.2",
+    "quickjs-emscripten-core": "0.32.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sharp": "0.35.5",
+    "xpath": "^0.0.35",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.20",
+    "electron": "45.0.0",
+    "electron-builder": "26.15.3",
+    "eslint": "^9.39.4",
+    "eslint-config-next": "^15.5.25",
+    "fake-indexeddb": "^6.2.6",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.15",
+    "tar": "7.5.22",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.31"
+    }
+  }
+}
