@@ -1,0 +1,200 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * 语义化配色（RGB 三元组，供 Tailwind 以 <alpha-value> 注入透明度）：
+ * 影院主题：中性色承载内容，红色用于品牌、主操作与焦点。
+ */
+:root {
+  --c-page: 246 247 249;           /* #f6f7f9 */
+  --c-surface: 255 255 255;        /* #ffffff */
+  --c-surface-raised: 255 255 255;
+  --c-card: 255 255 255;
+  --c-chip: 238 240 243;           /* #eef0f3 */
+  --c-hover: 233 236 240;          /* #e9ecf0 */
+  --c-line: 224 227 232;           /* #e0e3e8 */
+  --c-content: 26 26 26;           /* #1a1a1a */
+  --c-muted: 95 99 104;            /* #5f6368 */
+  --c-faint: 107 114 128;          /* #6b7280（原 #8a8f98 对白底仅 3.2:1，加深后达到 AA 4.5:1） */
+  --c-accent: 190 10 23;           /* blue-600 */
+  --c-accent-hover: 160 8 20;     /* blue-700 */
+  --c-on-accent: 255 255 255;      /* accent 实心底上的文字色 */
+  /* 语义状态色（亮色主题取偏深值，保证浅底上的对比度） */
+  --c-danger: 220 38 38;           /* red-600 */
+  --c-danger-hover: 185 28 28;     /* red-700 */
+  --c-success: 22 163 74;          /* green-600 */
+  --c-warning: 217 119 6;          /* amber-600 */
+  --c-info: 37 99 235;             /* blue-600 */
+  --c-rating: 245 158 11;          /* amber-500 */
+  /* 实心状态底色（配白字）：比「文字用」色更深一档，保证白字对比度 ≥ 4.5:1 */
+  --c-danger-solid: 185 28 28;     /* red-700 */
+  --c-success-solid: 21 128 61;    /* green-700 */
+  --c-warning-solid: 180 83 9;     /* amber-700 */
+  --c-info-solid: 29 78 216;       /* blue-700 */
+  color-scheme: light;
+}
+
+.dark {
+  --c-page: 16 16 16;
+  --c-surface: 23 23 23;
+  --c-surface-raised: 27 27 27;
+  --c-card: 24 24 24;
+  --c-chip: 35 35 35;
+  --c-hover: 47 47 47;
+  --c-line: 62 62 62;
+  --c-content: 245 245 245;
+  --c-muted: 183 183 183;
+  --c-faint: 160 160 160;
+  --c-accent: 229 9 20;
+  --c-accent-hover: 198 8 18;
+  --c-on-accent: 255 255 255;
+  --c-danger: 255 112 112;
+  --c-danger-hover: 255 147 147;
+  --c-success: 75 211 133;
+  --c-warning: 250 191 70;
+  --c-info: 116 176 255;
+  --c-rating: 234 205 143;
+  --c-danger-solid: 185 28 28;
+  --c-success-solid: 21 128 61;
+  --c-warning-solid: 180 83 9;
+  --c-info-solid: 29 78 216;
+  color-scheme: dark;
+}
+
+html,
+body {
+  @apply bg-page text-content antialiased;
+}
+
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+}
+
+@layer components {
+  .card {
+    @apply bg-card border border-line rounded-lg overflow-hidden transition-all duration-200;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed;
+    /* 统一焦点环：键盘用户可见，与 .input 同一规格 */
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40;
+  }
+  .btn-primary {
+    @apply btn bg-accent text-on-accent hover:bg-accent-hover;
+  }
+  .btn-ghost {
+    @apply btn bg-chip text-muted hover:bg-hover hover:text-content border border-line;
+  }
+  .input {
+    @apply bg-chip border border-line rounded-md px-3 py-2 text-sm text-content placeholder:text-faint;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:border-accent;
+  }
+  .tag {
+    @apply inline-flex items-center text-xs px-1.5 py-0.5 rounded-full;
+  }
+  /* 小尺寸按钮：定义在 .btn-* 之后，确保尺寸覆盖生效（与 .btn-primary / .btn-ghost 组合使用） */
+  .btn-sm {
+    @apply btn px-2.5 py-1 text-xs;
+  }
+  /* 胶囊控件（筛选、分类标签）：统一内边距与圆角 */
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    @apply bg-line rounded-full;
+  }
+}
+
+/* 行数截断 */
+.line-clamp-1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.line-clamp-3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 播放器集数激活态 */
+.episode-active {
+  background: rgb(var(--c-accent)) !important;
+  border-color: rgb(var(--c-accent)) !important;
+  /* 暗色下霓虹蓝底对白字对比度不足，统一用 on-accent（亮色白 / 暗色深） */
+  color: rgb(var(--c-on-accent)) !important;
+}
+
+/* Legacy class retained for page headings; brand uses a single accent. */
+.brand-gradient { color: rgb(var(--c-accent)); }
+
+/* LIVE 呼吸红点（直播页标识） */
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #ef4444;
+  animation: live-breathe 2s ease-in-out infinite;
+}
+@keyframes live-breathe {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+  50% { opacity: 0.55; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+}
+
+/*
+ * 播放器控制条在窄屏没有多余横向空间：
+ * 上/下集控件会把右侧的「网页全屏」「全屏」挤出可视区（手机上表现为图标显示不全）。
+ * 只在窄于 640px 时收起低频控件；切集始终可通过播放器「选集」面板完成。
+ */
+@media (max-width: 640px) {
+  /* 新的独立画中画按钮及最终窄屏布局由 player.css 保留。 */
+  .art-control-prev-episode,
+  .art-control-next-episode,
+  .art-control-screenshot,
+  .art-control-pip {
+    display: none !important;
+  }
+
+  /* 00:04 / 01:26:30 这种长文本占宽最多，缩字号再收紧内边距 */
+  .art-control-time {
+    font-size: 11px;
+    padding: 0 2px;
+  }
+
+  /* 默认每个图标 46px，竖屏下收到 40px —— 省出的宽度正好让最后一个全屏按钮不贴边 */
+  .art-control-playAndPause,
+  .art-control-setting,
+  .art-control-fullscreenWeb,
+  .art-control-fullscreen {
+    width: 40px !important;
+    min-width: 40px !important;
+  }
+}
+
+/* Library media management follows the existing blue drawer and card vocabulary. */
+.library-media-drawer h2 { font-size: 24px; font-weight: 700; margin-bottom: 12px; }
+.library-cache-panel h3 { font-size: 20px; font-weight: 650; margin: 20px 0; }
+.library-media-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 20px 0; }
+.library-media-toolbar > input { flex: 1 1 180px; min-width: 0; }
+.library-cache-limit { display: flex; align-items: center; gap: 16px; margin: 18px 0; }
+.library-cache-limit select { width: 150px; }
+.library-media-list { list-style: none; padding: 0; margin: 18px 0; }
+.library-media-list > li { border: 1px solid rgba(255,255,255,.1); border-radius: 12px; padding: 18px; margin-bottom: 12px; display: flex; gap: 16px; flex-wrap: wrap; align-items: center; background: rgba(255,255,255,.025); }
+.library-media-list label { display: flex; align-items: center; gap: 14px; width: 100%; min-width: 0; }
+.library-media-list input[type=checkbox] { accent-color: #168bff; width: 18px; height: 18px; flex: 0 0 auto; }
+.library-media-list label > span, .library-download-copy { flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.library-media-list strong { font-size: 18px; }
+.library-media-list small, .library-download-copy > span { color: var(--color-muted, #a9b4c3); font-size: 14px; }
+.library-media-list b { font-size: 16px; white-space: nowrap; }
+.library-media-list progress { width: 100%; height: 7px; accent-color: #168bff; }
+.library-download-range { display: flex; gap: 16px; margin: 24px 0; }
+.library-download-range label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 8px; }
+.library-download-range input { width: 100%; }
+@media(max-width: 1100px) { .book-library-heading { align-items: flex-start; } .book-library-heading > .book-inline-actions { max-width: 55%; justify-content: flex-end; } }
+@media(max-width: 700px) { .book-library-heading { flex-direction: column; gap: 18px; } .book-library-heading > .book-inline-actions { max-width: 100%; justify-content: flex-start; } .library-media-list label { flex-wrap: wrap; } }
+.library-media-drawer { --c-accent: 22 139 255; }
+.library-media-drawer [role=switch][aria-checked=true] { background-color: #168bff; }
+.library-media-list label > .library-cache-cover { flex: 0 0 48px; width: 48px; }
+.library-cache-cover .book-cover { width: 48px; border-radius: 5px; }
+.library-cache-cover .book-cover-fallback strong, .library-cache-cover .book-cover-fallback span { display: none; }
+.library-cache-cover .book-cover-fallback svg { width: 20px; }
