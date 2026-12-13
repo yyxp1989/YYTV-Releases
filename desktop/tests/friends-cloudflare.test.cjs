@@ -1,0 +1,135 @@
+const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { setTimeout: wait } = require('node:timers/promises');
+const test = require('node:test');
+
+const miniflare = process.env.YYTV_TEST_MINIFLARE;
+const worker = process.env.YYTV_TEST_FRIENDS_WORKER;
+const root = path.join(__dirname, '../friends-service');
+const requestId = () => randomUUID().replaceAll('-', '');
+const pass = 'abcdef';
+const work = { kind:'movie',title:'搭子联调夹具',year:2026,doubanId:'12345678' };
+
+test('the Cloudflare Worker implements the friendships and circle protocol with D1', { skip:!miniflare || !worker }, async t => {
+  const { Miniflare } = require(path.resolve(miniflare));
+  const origin = 'https://friends.example.test';
+  const messages = new Map();
+  const mf = new Miniflare({
+    host:'127.0.0.1',port:0,telemetry:{enabled:false},
+    workers:[{ config:{
+      name:'friends-staging',compatibilityDate:'2026-12-01',
+      manifest:{ mainModule:'test.mjs',modules:{
+        'worker.mjs':{ type:'esm',contents:await readFile(worker,'utf8') },
+        'test.mjs':{ type:'esm',contents:`import worker from './worker.mjs';
+          export default { fetch(request, env, ctx) {
+            return worker.fetch(request,{
+              ...env,
+              EMAIL:{ send(message) { return env.MAIL_CAPTURE.fetch('https://mail.test/', {method:'POST',body:JSON.stringify(message)}); } },
+            },ctx);
+          } };` },
+      } },
+      env:{ DB:{type:'d1',id:randomUUID()},PUBLIC_ORIGIN:{type:'text',value:origin},MAIL_FROM:{type:'text',value:'test@example.test'},
+        MAIL_CAPTURE:{type:'fetcher',handler:async request=>{
+          const message = await request.json();
+          messages.set(message.to,message);
+          return new Response('ok');
+        }},
+      },
+    } }],
+  });
+  t.after(()=>mf.dispose());
+  const database = await mf.getD1Database('DB','friends-staging');
+  for (const name of ['src/schema.sql','src/follows.sql','src/achievements.sql','cloudflare/staging.sql']) {
+    const sql = await readFile(path.join(root,name),'utf8');
+    await database.batch(sql.split(';').map(s=>s.trim()).filter(Boolean).map(s=>database.prepare(s)));
+  }
+
+  const call = async (action, input={}, token, status=200)=>{
+    const response = await mf.dispatchFetch(origin+'/v1/'+action,{
+      method:'POST',body:JSON.stringify(input),headers:{ 'content-type':'application/json',...(token && {authorization:'Bearer '+token}) },
+    });
+    const data = await response.json();
+    assert.equal(response.status,status,action+': '+(data.error||''));
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    return data;
+  };
+  const register = async name=>{
+    const account = await call('identity');
+    const email = name+'@example.test';
+    await call('profile-update',{name},account.token);
+    await call('account-begin',{email,password:pass},account.token);
+    assert.equal(messages.has(email),false);
+    assert.equal((await call('status',{},account.token)).setup,true);
+    return { ...(await call('status',{},account.token)).account, token:account.token,email };
+  };
+  const a = await register('a'), b = await register('b'), c = await register('c');
+  await require("./friends-follow.cjs")(call,a,b,c);
+  await call('account-begin',{email:a.email,password:pass},(await call('identity')).token,409);
+  await call('account-begin',{email:'other@example.test',password:pass,currentPassword:pass},c.token);
+  assert.equal((await call('profile',{},c.token)).email,c.email);
+  const binding = messages.get('other@example.test').text.match(/#([0-9a-f]{64})/)[1];
+  await call('account-confirm',{token:binding});
+  await call('account-confirm',{token:binding},null,400);
+  const auth = await call('password-login',{ email:a.email,password:pass });
+  assert.equal(auth.account.id,a.id);
+  await call('friend-request',{target:b.publicId},a.token);
+  assert.equal((await call('home',{},b.token)).friends[0].fan,true);
+  await call('friend-request',{target:a.publicId},b.token);
+  assert.equal((await call('home',{},b.token)).friends[0].mutual,true);
+  const {id:one} = await call('circle-create',{ name:'电影搭子圈',about:'',approval:true },a.token);
+  const {id:two} = await call('circle-create',{ name:'短剧搭子圈',about:'',approval:false },a.token);
+  const first = await call('circle-invite',{circleId:one},a.token);
+  const second = await call('circle-invite',{circleId:two},a.token);
+  assert.equal((await call('circle-join',{code:first.code},b.token)).state,'pending');
+  await call('circle-info',{circleId:one},b.token,404);
+  await call('circle-review',{circleId:one,accountId:b.id,accept:true},a.token);
+  assert.equal((await call('circle-join',{code:second.code},c.token)).state,'joined');
+  const targets = [{kind:'friend',id:b.id},{kind:'circle',id:one},{kind:'circle',id:two}];
+  const payload = { work,status:'watching',text:'测一下入圈后的推荐',targets,requestId:requestId() };
+  await call('share',payload,a.token);
+  await call('share',payload,a.token);
+  assert.equal((await call('status',{},b.token)).unread,2);
+  const [privateCard] = (await call('feed',{view:'received'},b.token)).items;
+  const [circleCard] = (await call('feed',{view:'circles',circleId:one},b.token)).items;
+  const [otherCard] = (await call('feed',{view:'circles'},c.token)).items;
+  assert.equal(circleCard.circle,'电影搭子圈');
+  assert.equal(circleCard.recommendationCount,1);
+  assert.equal(otherCard.circle,'短剧搭子圈');
+  assert.equal((await call('feed',{view:'received'},c.token)).items.length,0);
+  await call('thread',{threadId:privateCard.id},c.token,404);
+  await call('thread',{threadId:circleCard.id},c.token,404);
+  const [firstNote] = (await call('thread',{threadId:privateCard.id},b.token)).notes;
+  await call('read',{threadId:privateCard.id,through:firstNote.id},b.token);
+  await call('note',{threadId:privateCard.id,replyTo:firstNote.id,text:'收到，周末看。',requestId:requestId()},b.token);
+  assert.equal((await call('status',{},b.token)).unread,1);
+  assert.equal((await call('status',{},a.token)).unreadBy.sent,1);
+  assert.equal((await call('thread',{threadId:privateCard.id},auth.token)).notes.length,2);
+  assert.equal((await call('thread',{threadId:otherCard.id},a.token)).notes.length,1);
+  const counts = await call('react',{threadId:circleCard.id,kind:'want',enabled:true},b.token);
+  assert.deepEqual(counts.want,{count:1,mine:true});
+  assert.equal((await call('circle-rank',{circleId:one,mode:'recommended'},a.token)).items[0].count,1);
+
+  await call('friend-auto',{friendId:b.id,enabled:true},a.token);
+  await call('finished-auto',{work,requestId:requestId(),at:Date.now()},a.token);
+  const [finished] = (await call('feed',{view:'finished'},b.token)).items;
+  assert.equal(finished.work.title,work.title);
+  assert.equal((await call('status',{},b.token)).recent,true);
+  await call('recent-read',{through:finished.id},b.token);
+  assert.equal((await call('status',{},b.token)).recent,false);
+  await call('circle-remove',{circleId:one,accountId:b.id},a.token);
+  await call('thread',{threadId:circleCard.id},b.token,404);
+  await call('thread',{threadId:privateCard.id},b.token);
+
+  await database.prepare('UPDATE rate_windows SET since=?').bind(Date.now()-65_000).run();
+  await call('account-recover',{email:a.email});
+  for (let attempt=0; attempt<20 && !messages.get(a.email)?.text.includes('/mail/reset#'); attempt++) await wait(50);
+  const reset = messages.get(a.email).text.match(/\/mail\/reset#([0-9a-f]{64})/)[1];
+  await call('account-reset',{token:reset,password:pass+'_new@A'});
+  await call('status',{},auth.token,401);
+  const newSession = await call('password-login',{email:a.email,password:pass+'_new@A'});
+  assert.equal(newSession.account.id,a.id);
+  const browser = await mf.dispatchFetch(origin+'/mail/app.js');
+  assert.match(await browser.text(),/addEventListener/);
+});
