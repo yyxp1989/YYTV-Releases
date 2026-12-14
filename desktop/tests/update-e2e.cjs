@@ -35,9 +35,9 @@ let app, page, installation, profile, temp;
 
 function ownedProcesses() {
   const executable = path.join(installation, 'Contents/MacOS/YYTV');
-  return execFileSync('/bin/ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n').flatMap(line => {
+  return execFileSync('/bin/ps', ['-ww', '-axo', 'pid=,comm='], { encoding: 'utf8' }).split('\n').flatMap(line => {
     const parts = line.trim().match(/^(\d+)\s+(.*)$/);
-    return parts && (parts[2] === executable || parts[2].startsWith(executable + ' ')) ? [Number(parts[1])] : [];
+    return parts?.[2] === executable ? [Number(parts[1])] : [];
   });
 }
 
