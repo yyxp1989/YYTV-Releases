@@ -1,0 +1,12 @@
+.short-drama-dialog {
+  position: fixed; inset: 0; margin: auto; width: min(474px, calc(100% - 32px)); max-height: calc(100% - 32px);
+  border: 1px solid var(--short-drama-line, rgb(var(--c-line))); border-radius: 12px; background: rgb(var(--c-surface-raised)); color: rgb(var(--c-content));
+}
+.short-drama-dialog::backdrop { background: #000a; }
+.short-drama-dialog header { padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--short-drama-line, rgb(var(--c-line))); }
+.short-drama-dialog h2 { font-size: 19px; font-weight: 650; }
+.short-drama-dialog-content { padding: 16px 20px; display: grid; gap: 16px; }
+.short-drama-dialog-content > button { justify-self: start; }
+.short-drama-dialog input { accent-color: #168bff; }
+.short-drama-qr { display: grid; justify-items: start; gap: 8px; }
+.short-drama-qr img { border-radius: 6px; background: #fff; }
