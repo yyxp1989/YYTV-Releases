@@ -1,0 +1,29 @@
+node_modules/
+.next/
+out/
+.env
+.env*.local
+/.secrets/
+*.tsbuildinfo
+vitest-results.json
+*.log
+.desktop/
+dist/
+test-results/
+playwright-report/
+
+# AI 工具产物（本机会话/缓存数据，不入库）
+.mimosa/
+.zcode/
+.codebuddy/
+generated-images/
+.DS_Store
+/.design/
+
+# 原作者的 Docker 发布工作流只保留在本地
+/.github/workflows/
+
+# 本机开发用外部源文件，不提交、不随发行分发
+/local-sources
+
+/desktop/*/target/

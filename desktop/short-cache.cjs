@@ -1,0 +1,98 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { pipeline } = require('node:stream/promises');
+const { manageOnlineCache, createOnlineCacheCleanup } = require('./hongguo-cache.cjs');
+
+class ShortCache {
+  files = new Map();
+  transfers = new Map();
+  constructor(host) {
+    this.host = host;
+    this.directory = path.join(host.data, 'YYTVCache');
+    this.cleanup = createOnlineCacheCleanup(async (id, index) => {
+      this.clearEpisode(id,index);
+      return { busy:this.active(id,index) };
+    });
+  }
+  active(key,index) {
+    const target = this.host.playerTarget;
+    return target?.id === key && target.episode === index;
+  }
+  init() {
+    if (this.initialized) return;
+    fs.mkdirSync(this.directory,{recursive:true,mode:0o700});
+    if (!fs.lstatSync(this.directory).isDirectory()) throw Error('缓存目录无效');
+    for (const name of fs.readdirSync(this.directory)) {
+      const match = /^(\d+)_(\d+)_(\d+)_(1080p|720p|auto)(?:_h26[45])?\.mp4$/.exec(name);
+      if (!match) continue;
+      const filePath = path.join(this.directory,name);
+      const stat = fs.lstatSync(filePath);
+      if (stat.isFile() && stat.size > 0) this.files.set(name,{ filePath,size:stat.size,
+        seriesId:match[1],vidIndex:Number(match[2]),quality:match[4] });
+    }
+    this.initialized = true;
+  }
+  file(key, index, vid, quality, codec) {
+    this.init();
+    const name = [key,index,vid,quality,codec].filter(Boolean).join('_')+'.mp4';
+    const row = this.files.get(name);
+    if (!row || !fs.existsSync(row.filePath)) return;
+    return { file:row.filePath,size:row.size,cached:true,quality:row.quality };
+  }
+  clearEpisode(key,index) {
+    if (this.active(key,index)) return;
+    for (const [name,row] of this.files) {
+      if (row.seriesId === key && row.vidIndex === index) this.discard(name);
+    }
+  }
+  discard(name) {
+    const row = this.files.get(name);
+    if (!row || this.active(row.seriesId,row.vidIndex)) return;
+    try { fs.unlinkSync(row.filePath); } catch (e) { if (e.code !== 'ENOENT') return; }
+    this.files.delete(name);
+  }
+  schedule(key, ep, entry, codec) {
+    if (!entry || this.closed || this.active(key,ep.vid_index) || this.host.playerTarget?.id !== key) return;
+    const name = [key,ep.vid_index,ep.vid,entry.quality,codec].filter(Boolean).join('_')+'.mp4';
+    if (!/^\d+_\d+_\d+_(1080p|720p|auto)(?:_h26[45])?\.mp4$/.test(name) || entry.size > 300 * 1024 * 1024) return;
+    this.init();
+    if (this.files.has(name) || this.transfers.has(name) || this.transfers.size >= 2) return;
+    const controller = new AbortController();
+    const job = this.save(name,key,ep,entry,controller.signal).catch(() => {}).finally(() => this.transfers.delete(name));
+    this.transfers.set(name,{ controller,job });
+  }
+  async save(name,seriesId,ep,entry,signal) {
+    const filePath = path.join(this.directory,name);
+    const temp = filePath + '.' + randomUUID() + '.part';
+    try {
+      const response = await this.host.lvguo.downloadStream(entry,{ signal });
+      await pipeline(response.data,fs.createWriteStream(temp,{flags:'wx',mode:0o600}),{signal});
+      if ((await fs.promises.stat(temp)).size !== entry.size) return;
+      signal.throwIfAborted();
+      await fs.promises.rename(temp,filePath);
+      this.files.set(name,{filePath,size:entry.size,seriesId,vidIndex:ep.vid_index,quality:entry.quality});
+      for (const key of this.files.keys()) {
+        if (this.files.size <= 12) break;
+        this.discard(key);
+      }
+    } finally { await fs.promises.unlink(temp).catch(()=>{}); }
+  }
+  async cancel() {
+    for (const transfer of this.transfers.values()) transfer.controller.abort();
+    await Promise.allSettled([...this.transfers.values()].map(t=>t.job));
+  }
+  async summary(clear,titles) {
+    this.init();
+    if (clear) await this.cancel();
+    const sessions = new Map([...this.files].filter(([,row])=>this.active(row.seriesId,row.vidIndex))
+      .map(([key,entry])=>[key,{entry}]));
+    return manageOnlineCache(this.files,sessions,key=>this.discard(key),clear,titles);
+  }
+  async close() {
+    this.closed = true;
+    this.cleanup.close();
+    await this.cancel();
+  }
+}
+module.exports = { ShortCache };

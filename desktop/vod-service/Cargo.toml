@@ -1,0 +1,38 @@
+[package]
+name = "yytv-vod-service"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aes = "0.8"
+bytes = "1"
+ego-tree = "0.11"
+flate2 = "1"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+if-addrs = "0.14"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+percent-encoding = "2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "gzip", "brotli", "deflate", "http2", "stream"] }
+rusqlite = { version = "0.44", default-features = false }
+scraper = { version = "0.29", default-features = false }
+scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+subtle = "2.6"
+sxd-document = "0.3"
+sxd-xpath = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "io-std", "io-util", "net", "time"] }
+url = "2"
+
+[profile.release]
+strip = true
