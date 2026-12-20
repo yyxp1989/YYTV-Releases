@@ -1,0 +1,48 @@
+<!doctype html><html lang="zh-CN" class="yytv-embedded-player"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src hongguo-stream:; img-src https: data:">
+<title>YYTV</title><link rel="stylesheet" href="player.css"></head>
+<body class="app-layout player-focused"><main class="main-content" data-page="player" hidden>
+<section class="player-stage">
+<video crossorigin="anonymous" class="player-video" playsinline></video><canvas class="video-enhancement-canvas" hidden></canvas><div id="bullets"></div>
+<div class="yy-short-host-playback-info"><div class="player-now-title"><strong></strong>　<span></span></div></div>
+<div id="message"><span></span><div class="player-placeholder-actions" hidden><button class="btn-primary">重试本集</button></div></div>
+<div class="player-controls player-controls-bar">
+<input aria-label="播放进度" id="seek" type="range" value="0" min="0" max="100" step="0.1">
+<div class="player-controls-row">
+<button id="play" aria-label="播放"></button><button id="next" aria-label="下一集"></button>
+<span class="player-controls-time"></span><span class="flex"></span>
+<div class="quality-picker">
+<button id="resolution" aria-label="清晰度" aria-expanded="false" aria-controls="quality-menu">自动</button>
+<select hidden id="quality"><option value="auto">自动（1080P优先）</option><option value="720p">720P</option><option value="1080p">1080P</option></select>
+<section hidden id="quality-menu"><strong>清晰度</strong><p id="dimensions"></p><div role="menu"></div>
+<p>自动优先 1080P，失败后尝试 720P。手动选择时保持固定画质，切换保留进度和暂停状态。</p></section>
+</div>
+<div class="player-controls-volume"><button id="mute" aria-label="静音"></button><input aria-label="音量" id="vol" type="range" min="0" max="1" step="0.01"></div>
+<button id="window" aria-label="窗口全屏">
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+    <rect x="2" y="3" width="20" height="18" rx="2"/>
+    <path d="M2 9h20"/><path d="M5 6h.01M8 6h.01M11 6h.01"/>
+  </svg>
+</button><button id="full" aria-label="全屏"></button>
+<button id="mini" aria-label="画中画"></button><select hidden id="rate"></select>
+<details class="yy-short-speed"><summary aria-label="播放速度"></summary><div class="yy-short-speed-list" role="menu"></div></details>
+<button id="options" aria-label="更多播放选项"></button>
+</div>
+<div class="player-controls-menu" hidden>
+<label class="yy-short-danmaku-size">弹幕字号<input type="range" min="16" max="32" id="font"><output></output></label>
+<label>画面模式<select id="fit"><option value="contain">适应窗口</option><option value="width">保持宽度</option></select></label>
+<p id="fit-note">完整显示，随窗口缩放。按剧单独记忆。</p>
+<label>画质增强<select id="enhance"><option value="off">原画</option><option value="sharp">锐化</option><option value="anime">Anime4K 2×</option></select></label>
+<p>只增强播放画面，下载文件保持原画。</p>
+<section class="yy-short-shortcuts"><strong>快捷键</strong><ul></ul></section>
+</div><div class="player-controls-menu" id="extras" hidden>
+<label>自动连播<input type="checkbox" id="auto"></label>
+<label>弹幕透明度<input type="range" min=".15" max="1" step=".05" id="opacity"></label>
+<label>评论弹幕<input type="checkbox" id="mix"></label>
+<button id="pin">小窗置顶</button>
+<button id="export">导出本集评论和弹幕</button>
+<button id="reviews">导出官网剧评</button>
+</div></div>
+<div class="player-controls-danmaku"><button class="danmaku-icon-button" aria-pressed="false"></button></div>
+</section></main><svg style="position:absolute" width="0" height="0"><filter id="sharp"><feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 10 -1 0 -1 0" divisor="6" preserveAlpha="true"/></filter></svg>
+<script src="../hongguo/playback-health.cjs"></script><script src="preferences.js"></script><script src="player.js"></script></body></html>
