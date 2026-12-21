@@ -1,0 +1,10 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+const mock = vi.hoisted(() => ({ allowed: true, metadata: vi.fn() }));
+vi.mock('@/lib/api-guard', () => ({ guardRequest: () => mock.allowed ? null : Response.json({ error: '未登录' }, { status: 401 }) }));
+vi.mock('@/lib/recommend-ratings', () => ({ followEpisodeMetadata: mock.metadata }));
+import { POST } from './route';
+const request = (body: unknown) => new Request('http://localhost/api/follow/episodes', { method: 'POST', body: JSON.stringify(body) });
+const identity = { title: 'Example Season 1', year: '2024', kind: 'tv', doubanId: '123' };
+beforeEach(() => { mock.allowed=true; mock.metadata.mockReset().mockResolvedValue({totalEpisodes:24,totalSource:'douban'}); });
+it('requires authentication and returns only verified episode metadata',async()=>{mock.allowed=false;expect((await POST(request(identity))).status).toBe(401);expect(mock.metadata).not.toHaveBeenCalled();mock.allowed=true;expect(await (await POST(request(identity))).json()).toEqual({totalEpisodes:24,totalSource:'douban'});});
+it.each([{...identity,year:'unknown'},{...identity,title:''},{...identity,doubanId:'../../secret'},{...identity,kind:'movie'}])('rejects an invalid identity %#',async value=>{expect((await POST(request(value))).status).toBe(400);expect(mock.metadata).not.toHaveBeenCalled();});
