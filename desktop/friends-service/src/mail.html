@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YYTV 账号</title>
+<link rel="stylesheet" href="/mail/app.css">
+<script defer src="/mail/app.js"></script>
+</head>
+<body>
+<main>
+<p class="brand">YY<span>TV</span></p>
+<h1 id="title">确认邮箱</h1>
+<form id="form" hidden>
+  <div id="password-field" hidden><label for="password">新密码</label><div class="secret"><input id="password" type="password" autocomplete="new-password" pattern="[A-Za-z0-9@_]{6,12}" placeholder="6～12 位" aria-describedby="password-rule" title="6～12 位，仅限英文字母、数字、@ 和下划线，不要求混用。"><button type="button" id="toggle" aria-label="显示密码" title="显示密码" aria-controls="password">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+      <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/>
+    </svg>
+  </button></div><small id="password-rule">6～12 位，仅限英文字母、数字、@ 和下划线，不要求混用。</small></div>
+  <button id="submit">确认邮箱</button>
+</form>
+<p id="status" role="status"></p>
+</main>
+</body>
+</html>
