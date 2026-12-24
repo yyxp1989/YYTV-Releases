@@ -1,0 +1,74 @@
+*{box-sizing:border-box}body{margin:0;background:#090909;font:13px/1.5 -apple-system,"system-ui",sans-serif;color:white;user-select:none;overflow:hidden}
+[hidden]{display:none!important}.player-stage{position:relative;overflow:hidden;width:100%;height:100vh}
+video,#bullets{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#bullets{overflow:hidden;pointer-events:none;text-shadow:0 1px 3px #000,1px 0 2px #000;font-weight:600}
+#bullets span{opacity:var(--bullet-opacity,1);position:absolute;white-space:nowrap}
+.yy-short-host-playback-info{position:absolute;left:20px;top:18px;pointer-events:none;text-shadow:0 1px 6px #000}
+.yytv-short-window-fullscreen .yy-short-host-playback-info{left:96px;right:20px}
+.yytv-short-window-fullscreen .player-now-title{max-width:100%}
+.player-transition-frame{pointer-events:none;background:#090909}
+.yytv-short-fullscreen .player-stage.idle:not(:has(.player-controls-menu:not([hidden]),#quality-menu:not([hidden]),.yy-short-speed[open],.yy-short-panel:not([hidden]))){cursor:none}
+.player-controls{position:absolute;z-index:21;bottom:max(0px, calc(var(--yytv-stage-height, 100vh) - 100vh - var(--yytv-stage-crop,0px)));width:100%;padding:32px 15px 8px;background:linear-gradient(transparent,rgba(0,0,0,.83));transition:opacity .18s}
+.yytv-short-fullscreen .idle .yy-short-rail:not(:has(:focus-visible)){visibility:hidden;pointer-events:none}
+.idle:not(:has(.player-controls-menu:not([hidden]),#quality-menu:not([hidden]),.yy-short-speed[open],.player-controls :focus-visible,.player-controls :active)) .player-controls{opacity:0;pointer-events:none}
+.player-controls-row,.player-controls-volume,.player-controls-menu label{display:flex;align-items:center;gap:6px}
+.flex{flex:1}button,select,input{cursor:pointer;accent-color:#168bff}
+button,select{border:0;border-radius:7px;background:transparent;color:inherit;font:inherit;padding:6px;display:grid;place-items:center}
+button:hover,select:hover{background:#ffffff20}select{appearance:none}option{background:#191919}
+.player-controls-time{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.player-controls-menu{position:absolute;bottom:60px;right:12px;background:#1b1c20ef;border:1px solid #ffffff24;border-radius:12px;padding:12px;max-height:calc(100vh - 80px);overflow:auto}
+.player-controls-menu label{justify-content:space-between;padding:6px}
+#seek{width:100%;height:4px;margin:0 0 8px}#vol{width:65px;height:4px}
+#message{position:absolute;top:50%;width:100%;transform:translateY(-50%);text-align:center;text-shadow:0 1px 5px #000}
+.btn-primary{background:#168bff;margin:15px auto;padding:8px 18px}
+@media(max-width:640px){#vol,#window{display:none}.player-controls-row{gap:1px}.player-controls{padding-inline:4px}button,select{padding:4px;font-size:12px}}
+@media(max-width:430px){#resolution,#next,.player-controls-time{display:none}}
+
+:root{--border:#ffffff24;--text-primary:#f2f2f2;--text-secondary:#b8b8bb}
+canvas{pointer-events:none;position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.player-stage[data-picture-mode="width"] :is(video,canvas){height:auto;top:50%;transform:translateY(-50%)}
+.player-controls-menu{width:min(328px,90vw);padding:14px;background:#191919fa;font-size:13px}
+.player-controls-menu p{margin:5px 0;padding-bottom:12px;color:#aaa;border-bottom:1px solid var(--border);font-size:11px}
+.player-controls-menu select{appearance:auto;width:100px;background:#252525;border:1px solid #ffffff42}
+.player-controls-menu summary{cursor:pointer;color:#bbb;font-size:12px}
+.player-controls-menu label{padding:5px 0}
+.player-controls-row{gap:clamp(2px,1vw,12px)}
+.player-controls-row{min-height:36px}
+#resolution{width:58px;text-align:center}
+#vol{margin:0;width:72px}
+#seek{height:7px;margin-bottom:5px}
+@media(max-width:640px){.player-controls-row{gap:1px}}
+.player-controls:has(.yy-short-speed[open]){pointer-events:auto!important}
+.player-controls-row{font-size:13px}
+.player-controls-row button{align-items:center}
+#seek{margin-bottom:9px}
+@media(max-width:540px){#vol,.player-controls-time,#window{display:none}.player-controls{padding-inline:6px}.player-controls-row button{padding-inline:4px}}
+@media(max-width:330px){#resolution{width:45px;padding-inline:1px}.player-controls-row button{padding-inline:2px}}
+
+.yy-short-panel header button{padding:0}
+.player-controls-menu select{height:34px}
+.player-controls-menu label:has(#enhance){flex-wrap:wrap}
+.player-controls-menu #enhance{width:max-content;min-width:100px;max-width:100%;padding-inline-end:16px;margin-inline-start:auto}
+.player-controls-menu p{font-size:11px;margin:4px 0 8px}
+.player-controls-menu p:last-of-type{padding-bottom:0;border:0;margin-bottom:0}
+#font{accent-color:#168bff}
+.player-controls-menu{right:14px}
+#quality-menu{position:absolute;right:14px;bottom:86px;width:min(320px,calc(100vw - 28px));max-height:calc(100vh - 98px);overflow:auto;padding:16px;border-radius:13px;background:#191919f5;color:#eee}
+#quality-menu strong{font-size:15px}
+#quality-menu p{margin:14px 0 8px;color:#d6d6d6;font-size:12px}
+#quality-menu button{width:100%;display:flex;justify-content:space-between;padding:8px 10px}
+#quality-menu button[aria-checked=true]{background:#168bff36}
+#quality-menu button[aria-checked=true]::after{content:"✓"}
+#extras button{width:100%}
+
+.yytv-short-fullscreen:not(.yytv-short-window-fullscreen) #window{display:none}
+.player-stage.enhanced video,.player-stage.system-pip video{opacity:0}
+.player-stage.system-pip :is(canvas,#bullets,.yy-short-host-playback-info){display:none}
+.player-stage.system-pip::before{content:"正在画中画播放";position:absolute;inset:0;display:grid;place-items:center;color:#aaa;pointer-events:none}
+.player-now-title{display:flex;align-items:baseline;gap:12px;max-width:calc(100vw - 72px)}
+.player-now-title strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.player-now-title span{white-space:nowrap;font-variant-numeric:tabular-nums}
+
+#window[aria-pressed=true]{color:#69b5ff}
+.yytv-short-mini :is(.yy-short-orientation,.quality-picker,#options,#full,#window,#mini){display:none}
+.yytv-short-mini #vol{display:block;width:clamp(56px,22vw,72px)}
