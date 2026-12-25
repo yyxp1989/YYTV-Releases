@@ -103,3 +103,25 @@ export async function limit(db, category, subject, maximum, duration = MINUTE) {
     [digest(category + ':' + subject), now, now - duration, maximum + 1]).first();
   if (!row || row.count > maximum) fail(429, '操作次数较多，请稍后再试');
 }
+
+// Ordinary rate keys are hex digests. Reserve a separate window for the whole database.
+const cleanupKey = 'maintenance:cleanup';
+const cleanupWindow = 3 * DAY;
+const lastCleanup = 'SELECT since FROM rate_windows WHERE key=?';
+
+export async function cleanupIfDue(db, now = Date.now()) {
+  const last = await reader(db).first(lastCleanup, cleanupKey);
+  if (last && now < last.since + cleanupWindow) return last.since + cleanupWindow;
+
+  // Recheck on every revision retry. The timestamp and deletes commit together.
+  return write(db, async tx => {
+    const current = await tx.first(lastCleanup, cleanupKey);
+    if (current && now < current.since + cleanupWindow) return current.since + cleanupWindow;
+    tx.run('INSERT INTO rate_windows(key,since,count) VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET since=excluded.since', cleanupKey, now);
+    tx.run('DELETE FROM account_links WHERE expires<=?', now);
+    tx.run('DELETE FROM sessions WHERE expires<=?', now);
+    tx.run('DELETE FROM deliveries WHERE at<?', now - 30 * DAY);
+    tx.run('DELETE FROM rate_windows WHERE since<? AND key<>?', now - DAY, cleanupKey);
+    return now + cleanupWindow;
+  });
+}

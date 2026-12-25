@@ -1,4 +1,4 @@
-import { DAY, MINUTE, bad, fail, limit, missing, reader, write } from './db.mjs';
+import { DAY, MINUTE, bad, cleanupIfDue, fail, limit, missing, reader, write } from './db.mjs';
 import { begin, confirm, identity, login, manage, recover, renew, requireSetup, session } from './auth.mjs';
 import { circle, friend, home } from './social.mjs';
 import { achievement } from './achievements.mjs';
@@ -90,7 +90,18 @@ async function rpc(context, action, input) {
 
 function asset(body, type) { return new Response(body,{headers:{...headers,'content-type':type}}); }
 
-export default {
+let nextCleanup = 0;
+function queueCleanup(db, runtime) {
+  const now = Date.now();
+  if (now < nextCleanup) return;
+  // Suppress concurrent checks and back off briefly if D1 is unavailable.
+  nextCleanup = now + MINUTE;
+  runtime.waitUntil(cleanupIfDue(db, now).then(next => {
+    nextCleanup = next;
+  }).catch(() => console.warn('Friends cleanup failed')));
+}
+
+const worker = {
   async fetch(request, env, runtime) {
     const url = new URL(request.url);
     const origin = env.PUBLIC_ORIGIN?.replace(/\/$/,'');
@@ -112,21 +123,15 @@ export default {
       const context = { env, runtime, origin, db:env.DB, ip:request.headers.get('cf-connecting-ip') || 'unknown',
         token: authorization.startsWith('Bearer ') ? authorization.slice(7) : '' };
       const data = await rpc(context, match[1], await boundedJson(request));
+      queueCleanup(env.DB, runtime);
       return Response.json(data,{ headers });
     } catch (error) {
       const safe = Number.isInteger(error.status) && error.status >= 400 && error.status < 600;
       return Response.json({error:safe ? error.message : '网络或服务连接异常，请稍后再试或联系开发者'}, {status:safe?error.status:500,headers});
     }
   },
-  async scheduled(_controller, env) {
-    const cutoff = Date.now();
-    await write(env.DB, tx=>{
-      tx.run('DELETE FROM account_links WHERE expires<=?',cutoff);
-      tx.run('DELETE FROM sessions WHERE expires<=?',cutoff);
-      tx.run('DELETE FROM deliveries WHERE at<?',cutoff-30*DAY);
-      tx.run('DELETE FROM rate_windows WHERE since<?',cutoff-DAY);
-    });
-  },
 };
 
 function deniedRequest() { fail(403,'请从 YYTV 打开'); }
+
+export default worker;

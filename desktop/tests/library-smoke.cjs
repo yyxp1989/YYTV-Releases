@@ -124,7 +124,7 @@ async function readingAnchor() {
     await expect(page.locator('.book-grid .book-card')).toHaveCount(12); pass('Library-scoped author search');
     await page.locator('.book-grid .book-card').first().hover();
     await expect(page.getByRole('button', { name: '关注 山海来信', exact: true })).toBeVisible(); await page.getByRole('button', { name: '关注 山海来信', exact: true }).click();
-    await page.getByRole('banner').getByRole('button', { name: /^我的影院/ }).click(); await page.getByRole('dialog', { name: '我的影院', exact: true }).getByRole('button', { name: '我的书单', exact: true }).first().click();
+    await page.getByRole('banner').getByRole('button', { name: /^我的(?:，|$)/ }).click(); await page.getByRole('dialog', { name: '我的', exact: true }).getByRole('button', { name: '我的书单', exact: true }).first().click();
     const follows = page.getByRole('dialog', { name: '我的书单', exact: true }); await expect(follows.locator('.book-card')).toHaveCount(1); await page.screenshot({ path: path.join(output, 'book-follows.png') }); await follows.getByRole('button', { name: '关闭', exact: true }).click(); await expect(follows).toHaveCount(0); pass('Independent book follow cards');
     await page.locator('.book-grid .book-card').first().getByRole('button', { name: '查看 山海来信', exact: true }).click();
     const detail = page.getByRole('dialog', { name: '书籍详情', exact: true }); await expect(detail.getByRole('button', { name: '开始阅读', exact: true })).toBeEnabled(); await detail.getByRole('button', { name: '开始阅读', exact: true }).click();

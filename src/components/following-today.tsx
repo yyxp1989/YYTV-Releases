@@ -68,7 +68,7 @@ export function TodayFriends({ me, open, more }: {
 }
 
 export function TodayRank({ open, close }: { open: (id: string) => void; close: () => void }) {
-  // 短剧分页拥有取榜权限，我的影院只读它已加载的榜单。
+  // 短剧分页拥有取榜权限，「我的」只读它已加载的榜单。
   const rank = useQuery<HongguoCard[]>({ queryKey: ['today-short-hot'], enabled: false });
   if (!rank.data?.length) return <Link href="/short-drama" onClick={close} className="flex items-center gap-2 text-sm text-muted">浏览短剧热播榜 <Icon name="chevronRight" className="h-4 w-4" /></Link>;
   return <section><TodayHeading title="短剧热播榜" />

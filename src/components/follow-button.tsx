@@ -14,7 +14,7 @@ export function FollowButton({ item, availability, compact = false, className }:
   return <button type="button" className={cn('follow-button', compact && 'is-compact', followed && 'is-followed', className)} disabled={busy} aria-label={`${followed ? '取消关注' : '关注'}《${item.title}》`} aria-pressed={!!followed} title={followed ? '取消关注' : '关注更新'} onClick={async (event) => {
     event.stopPropagation(); setBusy(true);
     try { if (followed) { await deleteShared('follows', followed.id); toast('已取消关注', 'info'); }
-      else { const entry = await addFollow(item, availability); toast('已关注，可在「我的影院」查看更新和进度', 'success'); void enqueueFollowChecks([entry.id]); }
+      else { const entry = await addFollow(item, availability); toast('已关注，可在「我的」查看更新和进度', 'success'); void enqueueFollowChecks([entry.id]); }
     } catch { toast('关注保存失败，请重试', 'error'); } finally { setBusy(false); }
   }}><Icon name={followed ? 'check' : 'plus'} className="w-4 h-4" />{!compact && (followed ? '已关注' : '关注')}</button>;
 }

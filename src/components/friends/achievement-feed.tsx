@@ -75,8 +75,11 @@ export function FriendSummary({ viewer, friend, onRemoved }: {
       disabled={busy} onClick={mutual ? () => setConfirm(true) : remove}>取消关注</button>}
     <Problem text={error} />
     {expanded && badges.length > 0 && <ul aria-label="已获成就图标" className="friend-summary-badges">
-      {badges.map(badge => <li key={badge.id} title={badge.name + ' · ' + badge.detail}>
-        <AchievementIcon badge={badge} /><span className="sr-only">{badge.name}</span>
+      {badges.map(badge => <li key={badge.id} tabIndex={0} aria-label={badge.name} aria-describedby={`friend-tip-${badge.id}`}>
+        <AchievementIcon badge={badge} />
+        <span className="achievement-tip" role="tooltip" id={`friend-tip-${badge.id}`}>
+          <strong>{badge.name}</strong>{badge.detail}
+        </span>
       </li>)}
     </ul>}
   </header>;

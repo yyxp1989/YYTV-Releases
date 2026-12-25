@@ -28,7 +28,7 @@ test('the Cloudflare Worker implements the friendships and circle protocol with 
               ...env,
               EMAIL:{ send(message) { return env.MAIL_CAPTURE.fetch('https://mail.test/', {method:'POST',body:JSON.stringify(message)}); } },
             },ctx);
-          }, scheduled(controller, env, ctx) { return worker.scheduled(controller, env, ctx); } };` },
+          } };` },
       } },
       env:{ DB:{type:'d1',id:randomUUID()},PUBLIC_ORIGIN:{type:'text',value:origin},MAIL_FROM:{type:'text',value:'test@example.test'},
         MAIL_CAPTURE:{type:'fetcher',handler:async request=>{
@@ -63,7 +63,16 @@ test('the Cloudflare Worker implements the friendships and circle protocol with 
     assert.equal((await call('status',{},account.token)).setup,true);
     return { ...(await call('status',{},account.token)).account, token:account.token,email };
   };
+  const stamp = () => database.prepare("SELECT since FROM rate_windows WHERE key='maintenance:cleanup'").first('since');
+  await mf.dispatchFetch(origin+'/healthz');
+  await call('status',{},null,401);
+  assert.equal(await stamp(),null);
+  await database.prepare("INSERT INTO rate_windows VALUES('stale',0,1)").run();
   const a = await register('a'), b = await register('b'), c = await register('c');
+  for (let i=0; i<50 && !await stamp(); i++) await wait(10);
+  const firstCleanup = await stamp();
+  assert.ok(firstCleanup > 0);
+  assert.equal(await database.prepare("SELECT * FROM rate_windows WHERE key='stale'").first(),null);
   await call('account-register',{email:a.email,password:pass},null,409);
   await call('account-register',{email:'bad@example.test',password:'x'},null,400);
   for (const table of ['accounts','sessions','members','scopes']) {
@@ -134,7 +143,7 @@ test('the Cloudflare Worker implements the friendships and circle protocol with 
   await call('thread',{threadId:circleCard.id},b.token,404);
   await call('thread',{threadId:privateCard.id},b.token);
 
-  await database.prepare('UPDATE rate_windows SET since=?').bind(Date.now()-65_000).run();
+  await database.prepare("UPDATE rate_windows SET since=? WHERE key<>'maintenance:cleanup'").bind(Date.now()-65_000).run();
   await call('account-recover',{email:a.email});
   for (let attempt=0; attempt<20 && !messages.get(a.email)?.text.includes('/mail/reset#'); attempt++) await wait(50);
   const reset = messages.get(a.email).text.match(/\/mail\/reset#([0-9a-f]{64})/)[1];
@@ -173,10 +182,25 @@ test('the Cloudflare Worker implements the friendships and circle protocol with 
       database.prepare('INSERT INTO rate_windows VALUES(?,?,1)').bind('rate-' + suffix,since),
     ]);
   }
-  const { schedules } = require('../friends-service/cloudflare/staging.json');
-  const runtime = await mf.getWorker('friends-staging');
-  const cleanup = await runtime.scheduled({ cron:schedules[0].cron });
-  assert.equal(cleanup.outcome,'ok');
+  const { cleanupIfDue } = await import('../friends-service/cloudflare/db.mjs');
+  await call('status',{},c.token);
+  assert.equal(await stamp(),firstCleanup);
+  const previous = now - 3 * day;
+  await database.prepare("UPDATE rate_windows SET since=? WHERE key='maintenance:cleanup'").bind(previous).run();
+  assert.equal(await cleanupIfDue(database,now-1),now);
+  assert.equal(await stamp(),previous);
+  const revision = () => database.prepare('SELECT revision FROM write_revision WHERE id=1').first('revision');
+  const before = await revision();
+  await database.prepare("CREATE TRIGGER fail_cleanup BEFORE DELETE ON rate_windows WHEN OLD.key='rate-expired' BEGIN SELECT RAISE(ABORT,'cleanup blocked'); END").run();
+  await assert.rejects(cleanupIfDue(database,now),/cleanup blocked/);
+  assert.equal(await stamp(),previous);
+  assert.ok(await database.prepare("SELECT digest FROM sessions WHERE digest='session-expired'").first());
+  await database.prepare('DROP TRIGGER fail_cleanup').run();
+  await Promise.all(Array.from({length:6},()=>cleanupIfDue(database,now)));
+  assert.equal(await revision(),before+1);
+  assert.equal(await stamp(),now);
+  await cleanupIfDue(database,now+day);
+  assert.equal(await revision(),before+1);
   for (const [table, column, prefix] of [
     ['sessions','digest','session'], ['account_links','digest','link'],
     ['deliveries','request_id','delivery'], ['rate_windows','key','rate'],

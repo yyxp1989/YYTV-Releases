@@ -47,9 +47,9 @@ export function FollowNav({ defaultCategory }: { defaultCategory?: FollowingCate
   }, [open]);
   const blur = (event: FocusEvent) => { const next = event.relatedTarget as Node | null; if (!trigger.current?.contains(next) && !panel.current?.contains(next)) deferClose(); };
   return <>
-    <button ref={trigger} type="button" onClick={() => openList()} onMouseEnter={show} onMouseLeave={deferClose} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); show(); requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>('button')?.focus()); } }} onFocus={() => { if (ignoreFocus.current) ignoreFocus.current = false; else show(); }} onBlur={blur} className="follow-nav" aria-haspopup="dialog" aria-label={`我的影院${updates ? `，${updates} 部有更新` : ''}${unread ? `，${unread} 条好友未读消息` : ''}`} aria-describedby={open ? id : undefined}><Icon name="cinema" /><span className="follow-nav-label">我的影院</span>{badge > 0 && <span className="follow-badge" aria-hidden>{badge > 99 ? '99+' : badge}</span>}</button>
+    <button ref={trigger} type="button" onClick={() => openList()} onMouseEnter={show} onMouseLeave={deferClose} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); show(); requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>('button')?.focus()); } }} onFocus={() => { if (ignoreFocus.current) ignoreFocus.current = false; else show(); }} onBlur={blur} className="follow-nav" aria-haspopup="dialog" aria-label={`我的${updates ? `，${updates} 部有更新` : ''}${unread ? `，${unread} 条好友未读消息` : ''}`} aria-describedby={open ? id : undefined}><Icon name="cinema" /><span className="follow-nav-label">我的</span>{badge > 0 && <span className="follow-badge" aria-hidden>{badge > 99 ? '99+' : badge}</span>}</button>
     {position && createPortal(<div ref={panel} id={id} role="region" aria-label="有更新的关注" className="follow-preview" style={{ ...position, maxHeight: `min(420px, calc(100dvh - ${position.top + 12}px))` }} onMouseEnter={cancelClose} onMouseLeave={deferClose} onFocus={cancelClose} onBlur={blur}>
-      <div className="follow-preview-heading"><strong>我的影院</strong><span>{updates} 部有更新</span></div>
+      <div className="follow-preview-heading"><strong>我的</strong><span>{updates} 部有更新</span></div>
       {unread > 0 && <ul><li><button type="button" onClick={() => openList({ category: 'friends' })}>
         <strong>好友动态</strong><span>{unread} 条未读</span>
       </button></li></ul>}
@@ -58,7 +58,7 @@ export function FollowNav({ defaultCategory }: { defaultCategory?: FollowingCate
           <strong>{row.title}</strong><span>更新至第 {row.total} 集</span>
         </button></li>)}
         {updated.map(entry => <li key={entry.id}><button type="button" onClick={() => openList({ id: entry.id, category: followCategory(entry) })}><strong>{entry.title}</strong><span>{followWatchText(entry)} / {followUpdateText(entry)}</span></button></li>)}</ul> : <p className="follow-preview-empty">暂无新的资源更新</p>}
-      <button type="button" className="follow-preview-all" onClick={() => openList()}>进入我的影院</button>
+      <button type="button" className="follow-preview-all" onClick={() => openList()}>进入「我的」</button>
     </div>, document.body)}
   </>;
 }

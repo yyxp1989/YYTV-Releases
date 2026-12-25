@@ -132,7 +132,7 @@ export function DetailModal({ item: initialItem, candidates, lookupTitle, recomm
   const sourceTitleButton = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const desktop = useDesktopMedia();
-  // 从我的影院打开的详情需要盖在关注弹窗上方。
+  // 从「我的」打开的详情需要盖在关注弹窗上方。
   const catalogPopup = desktop && !onPlaybackStart;
 
   useFocusTrap(open && !sourcePreview && !animeMatchOpen, panelRef);

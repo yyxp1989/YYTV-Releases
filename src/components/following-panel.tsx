@@ -455,10 +455,10 @@ export function FollowingPanel({ onClose, initialCategory, initialId, friendDraf
   const activeAward = awards.includes(awardFilter) ? awardFilter : '全部';
   const updates = (entries ?? []).filter(row => row.newUpdate && categoryOptions.some(option => option.value === followCategory(row)));
   return <><div className="following-modal-backdrop" style={selection ? { display: 'none' } : undefined} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section ref={panelRef} role="dialog" aria-modal="true" aria-label="我的影院" className="following-modal" tabIndex={-1}>
-      <header className="following-modal-header"><h2>我的影院</h2>
-        {!!categoryOptions.length && <FollowingTabs label="我的影院栏目" prefix="following-category" panelId="following-category-panel" options={sections} selected={section} onChange={changeSection} className="following-category-tabs" />}
-        <button type="button" aria-label="关闭我的影院" title="关闭" onClick={onClose}><Icon name="close" /></button></header>
+    <section ref={panelRef} role="dialog" aria-modal="true" aria-label="我的" className="following-modal" tabIndex={-1}>
+      <header className="following-modal-header"><h2>我的</h2>
+        {!!categoryOptions.length && <FollowingTabs label="我的栏目" prefix="following-category" panelId="following-category-panel" options={sections} selected={section} onChange={changeSection} className="following-category-tabs" />}
+        <button type="button" aria-label="关闭我的" title="关闭" onClick={onClose}><Icon name="close" /></button></header>
       <div ref={contentRef} className="following-page following-modal-content">
     {!categoryOptions.length && <p className="mt-3 text-sm text-muted">当前网页未开放可关注的栏目。</p>}
     {!!categoryOptions.length && <>

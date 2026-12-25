@@ -1,7 +1,6 @@
 {
   "worker": "yytv-friends-staging",
   "hostname": "connect.aicgart.win",
-  "schedules": [{ "cron": "17 19 * * *" }],
   "metadata": {
     "main_module": "worker.mjs",
     "compatibility_date": "2026-12-01",

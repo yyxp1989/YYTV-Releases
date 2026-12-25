@@ -154,7 +154,7 @@ let app, page, profile;
     await currentDetail.getByRole('button', { name: '加入备选书单', exact: true }).click();
     await currentDetail.getByRole('button', { name: '关闭', exact: true }).click();
     await expect(currentDetail).not.toBeVisible();
-    await page.getByRole('banner').getByRole('button', { name: /^我的影院/ }).click(); await page.getByRole('dialog', { name: '我的影院', exact: true }).getByRole('button', { name: '我的书单', exact: true }).click();
+    await page.getByRole('banner').getByRole('button', { name: /^我的(?:，|$)/ }).click(); await page.getByRole('dialog', { name: '我的', exact: true }).getByRole('button', { name: '我的书单', exact: true }).click();
     await page.getByRole('dialog', { name: '我的书单', exact: true }).getByRole('button', { name: '查看 山海图卷', exact: true }).click();
     currentDetail = page.getByRole('dialog', { name: '漫画详情', exact: true });
     await expect(page.getByRole('dialog', { name: '我的书单', exact: true })).not.toBeVisible();
