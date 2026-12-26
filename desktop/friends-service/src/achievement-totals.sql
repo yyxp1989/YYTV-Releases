@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS achievement_totals (
+  account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  finished INTEGER NOT NULL CHECK(finished BETWEEN 0 AND 1000000)
+);

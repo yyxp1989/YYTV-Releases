@@ -1,0 +1,11 @@
+[package]
+name = "yytv-cbz-writer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+zip = { version = "9.9.0", default-features = false }
+
+[profile.release]
+strip = true

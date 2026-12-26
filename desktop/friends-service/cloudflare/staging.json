@@ -1,0 +1,15 @@
+{
+  "worker": "yytv-friends-staging",
+  "hostname": "connect.aicgart.win",
+  "metadata": {
+    "main_module": "worker.mjs",
+    "compatibility_date": "2026-12-01",
+    "observability": { "enabled": false },
+    "bindings": [
+      { "type": "d1", "name": "DB", "id": "51f6cd97-6aa9-4370-86e3-207ea2ee8736" },
+      { "type": "plain_text", "name": "PUBLIC_ORIGIN", "text": "https://connect.aicgart.win" },
+      { "type": "plain_text", "name": "MAIL_FROM", "text": "account@notify.aicgart.win" },
+      { "type": "send_email", "name": "EMAIL", "allowed_sender_addresses": ["account@notify.aicgart.win"] }
+    ]
+  }
+}
