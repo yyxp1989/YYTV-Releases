@@ -1,0 +1,14 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+const mocks = vi.hoisted(() => ({ authenticated: false, exchange: vi.fn() }));
+vi.mock('@/lib/auth', () => ({ sessionFromCookieHeader: () => mocks.authenticated }));
+vi.mock('@/lib/user-state-store', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/user-state-store')>(), userStateStore: () => ({ exchange: mocks.exchange }) }));
+import { POST } from './route';
+import { SyncReloadRequired } from '@/lib/user-state-store';
+const payload = { clientId: 'client', cursor: 0, sentAt: Date.now(), operations: [] };
+const request = (body: unknown = payload, origin = 'http://yytv.local:8080') => new Request('http://yytv.local:8080/api/user-state', { method: 'POST', headers: { host: 'yytv.local:8080', origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+beforeEach(() => { mocks.authenticated = true; mocks.exchange.mockReset(); mocks.exchange.mockResolvedValue({ serverId: 's', cursor: 0, acknowledged: [], documents: [] }); });
+it('requires an authenticated household session and disables HTTP caching', async () => { mocks.authenticated = false; const response = await POST(request()); expect(response.status).toBe(401); expect(response.headers.get('cache-control')).toBe('no-store'); expect(mocks.exchange).not.toHaveBeenCalled(); });
+it('rejects cross-origin and malformed origin writes before touching shared data', async () => { for (const origin of ['https://other.invalid', 'not a URL']) expect((await POST(request(payload, origin))).status).toBe(403); expect(mocks.exchange).not.toHaveBeenCalled(); });
+it('accepts authenticated same-origin writes and rejects malformed or oversized payloads', async () => { expect((await POST(request())).status).toBe(200); expect((await POST(request({ ...payload, operations: [{ table: 'settings' }] }))).status).toBe(400); expect((await POST(request({ padding: 'x'.repeat(4 * 1024 * 1024) }))).status).toBe(413); });
+it('reports durable storage failure without acknowledging a local queue', async () => { mocks.exchange.mockRejectedValue(new Error('disk full')); const log = vi.spyOn(console, 'error').mockImplementation(() => {}); const response = await POST(request()); expect(response.status).toBe(500); expect(await response.json()).toEqual({ error: '暂时无法保存同步数据，变更已保留在当前设备' }); log.mockRestore(); });
+it('asks an older page to reload after recovery without returning a destructive reset document', async () => { mocks.exchange.mockRejectedValue(new SyncReloadRequired('请重新载入页面，本机资料已保留')); const response = await POST(request()); expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: '请重新载入页面，本机资料已保留' }); });

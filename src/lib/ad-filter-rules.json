@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "version": 1,
+  "updatedAt": "2026-10-24T00:00:00Z",
+  "rules": [
+    { "id": "known-ad-paths", "action": "remove", "pathSegments": ["adjump", "ad", "ads", "advert", "advertisement"] },
+    { "id": "known-ad-query", "action": "remove", "query": [{ "key": "adjump", "value": "1" }] }
+  ]
+}

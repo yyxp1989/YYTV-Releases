@@ -1,0 +1,17 @@
+{
+  "labels": {
+    "hot": "热播榜",
+    "prestige": "臻果榜",
+    "subscribe": "预约榜",
+    "new": "新剧榜",
+    "hot-search": "热搜榜",
+    "must-watch": "必看榜",
+    "followed": "收藏榜"
+  },
+  "groups": {
+    "all": { "label": "全部", "boards": ["hot", "prestige", "subscribe", "new", "hot-search", "must-watch", "followed"] },
+    "comic": { "label": "漫剧", "boards": ["hot", "new", "hot-search"] },
+    "real": { "label": "真人剧", "boards": ["hot", "new", "hot-search", "must-watch", "followed"] },
+    "ai": { "label": "AI剧", "boards": ["hot", "new", "hot-search", "must-watch", "followed"] }
+  }
+}
